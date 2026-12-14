@@ -147,7 +147,7 @@ func approxDeg(a, b float32) bool {
 }
 
 func TestAimAssistDirect(t *testing.T) {
-	m, env := setup(t, "AimAssist")
+	m, env := setupAimCamera(t)
 	// The target stands 5 blocks straight ahead (+Z) of the player at (0, 64, 0).
 	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 64, 5}}, 100)
 
@@ -182,7 +182,7 @@ func TestAimAssistDirect(t *testing.T) {
 	}
 	// Debug log mentions the target.
 	logs := env.Logs()
-	if len(logs) == 0 || !containsStr(logs[0], "aimassist: target=Alex dist=5.01") {
+	if len(logs) == 0 || !containsStr(logs[0], "aimassist(camera): target=Alex dist=5.01") {
 		t.Errorf("expected an aimassist debug log, got %v", logs)
 	}
 
@@ -259,7 +259,7 @@ func TestAimAssistDirect(t *testing.T) {
 }
 
 func TestAimAssistGuards(t *testing.T) {
-	m, env := setup(t, "AimAssist")
+	m, env := setupAimCamera(t)
 	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 64, 5}}, 100)
 
 	// HANDLE_TELEPORT: the client confirms a teleport → no aim for this tick.
@@ -333,7 +333,7 @@ func TestAimAssistGuards(t *testing.T) {
 }
 
 func TestAimAssistRangeAndSelection(t *testing.T) {
-	m, env := setup(t, "AimAssist")
+	m, env := setupAimCamera(t)
 	tick := uint64(10)
 	next := func() uint64 { tick++; return tick }
 	look := func(yaw, pitch float32) *packet.PlayerAuthInput {
@@ -382,7 +382,7 @@ func TestAimAssistRangeAndSelection(t *testing.T) {
 	if !approxDeg(move.Yaw, 0) {
 		t.Errorf("angular error should win: yaw = %.2f, want 0 (Ahead)", move.Yaw)
 	}
-	if joined := strings.Join(env.Logs(), "\n"); !containsStr(joined, "aimassist: target=Ahead") {
+	if joined := strings.Join(env.Logs(), "\n"); !containsStr(joined, "aimassist(camera): target=Ahead") {
 		t.Errorf("expected Ahead to be chosen, logs: %v", env.Logs())
 	}
 
@@ -447,7 +447,7 @@ func TestAimAssistRangeAndSelection(t *testing.T) {
 }
 
 func TestAimAssistSmoothMotion(t *testing.T) {
-	m, env := setup(t, "AimAssist")
+	m, env := setupAimCamera(t)
 	if _, err := m.SetValue("AimAssist", "smooth_motion", true); err != nil {
 		t.Fatal(err)
 	}
@@ -498,4 +498,180 @@ func containsStr(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// setupAimCamera enables AimAssist in Camera mode with snapping (no Smooth
+// Motion): the camera teleport tests below exercise the predicted-movement path.
+func setupAimCamera(t *testing.T) (*modules.Manager, *moduletest.Env) {
+	t.Helper()
+	m, env := setup(t, "AimAssist")
+	if _, err := m.SetValue("AimAssist", "mode", "Camera"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetValue("AimAssist", "smooth_motion", false); err != nil {
+		t.Fatal(err)
+	}
+	return m, env
+}
+
+func TestAimAssistSilentMode(t *testing.T) {
+	m, env := setup(t, "AimAssist")
+	// Defaults: Silent mode with Smooth Motion on (15 deg/tick).
+	info, _ := m.Info("AimAssist")
+	if info.Values["mode"] != "Silent" || info.Values["smooth_motion"] != true || info.Values["smooth_speed"] != 15.0 {
+		t.Fatalf("unexpected AimAssist defaults: %v", info.Values)
+	}
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 64, 5}}, 100)
+
+	// Player at (0,64,0) looks 30° away and walks forward (+Z, delta 0.1).
+	in := aimInput(20, mgl32.Vec3{0, 64, 0}, 30, 0, mgl32.Vec3{0, 0, 0.1})
+	in.AnalogueMoveVector = mgl32.Vec2{0, 1}
+	out := m.Process(env, modules.Serverbound, in)
+	if len(out) != 1 {
+		t.Fatalf("expected 1 packet, got %d", len(out))
+	}
+	got, ok := out[0].(*packet.PlayerAuthInput)
+	if !ok {
+		t.Fatalf("output is %T, want *packet.PlayerAuthInput", out[0])
+	}
+	// One smooth step: at most 15° along the angular error vector (yaw error
+	// -30°, pitch error +4.004°).
+	dy, dp := float32(-30), float32(4.004)
+	errLen := float32(math.Hypot(float64(dy), float64(dp)))
+	k := 15 / errLen
+	wantYaw, wantPitch := 30+dy*k, 0+dp*k
+	if !approxDeg(got.Yaw, wantYaw) || !approxDeg(got.Pitch, wantPitch) {
+		t.Errorf("silent step = yaw %.3f pitch %.3f, want yaw %.3f pitch %.3f", got.Yaw, got.Pitch, wantYaw, wantPitch)
+	}
+	if got.HeadYaw != got.Yaw || got.InteractYaw != got.Yaw || got.InteractPitch != got.Pitch {
+		t.Errorf("head/interact rotation should follow the aim: head %.2f interact %.2f/%.2f", got.HeadYaw, got.InteractYaw, got.InteractPitch)
+	}
+	// Movement is not touched: position, delta, input flags and tick are the same.
+	if got.Position != in.Position || got.Delta != in.Delta || got.Tick != in.Tick || got.AnalogueMoveVector != in.AnalogueMoveVector {
+		t.Errorf("movement fields changed: got pos %v delta %v tick %d", got.Position, got.Delta, got.Tick)
+	}
+	if got.InputData.Load(packet.InputFlagVerticalCollision) != in.InputData.Load(packet.InputFlagVerticalCollision) {
+		t.Error("input flags changed")
+	}
+	if in.Yaw != 30 {
+		t.Error("original packet was mutated")
+	}
+	// Nothing is sent to the client: no teleports, no motion packets.
+	if pkts := env.ClientPackets(); len(pkts) != 0 {
+		t.Errorf("silent mode must not send anything to the client, got %d packets", len(pkts))
+	}
+	if logs := env.Logs(); len(logs) == 0 || !containsStr(logs[0], "aimassist(silent): target=Alex") {
+		t.Errorf("expected a silent aimassist debug log, got %v", env.Logs())
+	}
+
+	// Keep ticking: the smooth aim converges and once aligned the packet passes
+	// through untouched.
+	yaw, pitch := got.Yaw, got.Pitch
+	tick := uint64(21)
+	replaced := 0
+	for i := 0; i < 12; i++ {
+		next := aimInput(tick, mgl32.Vec3{0, 64, 0}, yaw, pitch, mgl32.Vec3{})
+		res := m.Process(env, modules.Serverbound, next)
+		if res[0] == next {
+			break // aligned: pass-through
+		}
+		replaced++
+		p := res[0].(*packet.PlayerAuthInput)
+		yaw, pitch = p.Yaw, p.Pitch
+		tick++
+	}
+	if !approxDeg(yaw, 0) || !approxDeg(pitch, 4.004) {
+		t.Errorf("silent aim did not converge: yaw %.3f pitch %.3f", yaw, pitch)
+	}
+	if replaced == 0 || replaced > 3 {
+		t.Errorf("smooth silent aim should take 1-3 ticks to converge, replaced %d packets", replaced)
+	}
+	aligned := aimInput(tick, mgl32.Vec3{0, 64, 0}, yaw, pitch, mgl32.Vec3{})
+	if out := m.Process(env, modules.Serverbound, aligned); out[0] != aligned {
+		t.Error("an already aligned packet must pass through untouched")
+	}
+
+	// Snap (Smooth Motion off): full aim in one tick.
+	if _, err := m.SetValue("AimAssist", "smooth_motion", false); err != nil {
+		t.Fatal(err)
+	}
+	snap := aimInput(tick+1, mgl32.Vec3{0, 64, 0}, 30, 0, mgl32.Vec3{})
+	got = m.Process(env, modules.Serverbound, snap)[0].(*packet.PlayerAuthInput)
+	if !approxDeg(got.Yaw, 0) || !approxDeg(got.Pitch, 4.004) {
+		t.Errorf("snap aim = yaw %.3f pitch %.3f, want 0 / 4.004", got.Yaw, got.Pitch)
+	}
+
+	// No target in range: pass-through.
+	env.Entities().Clear()
+	tick += 2
+	noTarget := aimInput(tick, mgl32.Vec3{0, 64, 0}, 30, 0, mgl32.Vec3{})
+	if out := m.Process(env, modules.Serverbound, noTarget); out[0] != noTarget {
+		t.Error("no target: packet must pass through")
+	}
+	// Clientbound packets are never modified.
+	cb := aimInput(tick+1, mgl32.Vec3{0, 64, 0}, 30, 0, mgl32.Vec3{})
+	if out := m.Process(env, modules.Clientbound, cb); out[0] != cb {
+		t.Error("clientbound packets must pass through")
+	}
+}
+
+func TestAimAssistSilentTargetRules(t *testing.T) {
+	m, env := setup(t, "AimAssist")
+	if _, err := m.SetValue("AimAssist", "smooth_motion", false); err != nil {
+		t.Fatal(err)
+	}
+	tick := uint64(1)
+	look := func(yaw, pitch float32) *packet.PlayerAuthInput {
+		tick++
+		return aimInput(tick, mgl32.Vec3{0, 64, 0}, yaw, pitch, mgl32.Vec3{})
+	}
+	aimYaw := func(in *packet.PlayerAuthInput) (float32, bool) {
+		out := m.Process(env, modules.Serverbound, in)
+		if out[0] == in {
+			return in.Yaw, false
+		}
+		return out[0].(*packet.PlayerAuthInput).Yaw, true
+	}
+
+	// Out of range: untouched. Range 12 reaches a target 9 blocks away.
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Far", EntityRuntimeID: 558, Position: mgl32.Vec3{0, 64, 14}}, 100)
+	if _, changed := aimYaw(look(2, 4)); changed {
+		t.Error("target beyond the default range 12 must not be aimed at")
+	}
+	if _, err := m.SetValue("AimAssist", "range", 20.0); err != nil {
+		t.Fatal(err)
+	}
+	if yaw, changed := aimYaw(look(2, 4)); !changed || !approxDeg(yaw, 0) {
+		t.Errorf("target within range 20: changed=%v yaw=%.2f, want yaw 0", changed, yaw)
+	}
+
+	// Angular error decides first: "Ahead" (yaw 0, 3.5° off) beats "Side"
+	// (yaw ≈ -45°, 4.2 blocks away).
+	env.Entities().Clear()
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Ahead", EntityRuntimeID: 600, Position: mgl32.Vec3{0, 64, 8}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Side", EntityRuntimeID: 601, Position: mgl32.Vec3{3, 64, 3}}, 100)
+	if yaw, _ := aimYaw(look(0, 6)); !approxDeg(yaw, 0) {
+		t.Errorf("angular error should win: yaw %.2f, want 0 (Ahead)", yaw)
+	}
+
+	// Hysteresis and Target Single behave like in Camera mode.
+	if _, err := m.SetValue("AimAssist", "target_single", true); err != nil {
+		t.Fatal(err)
+	}
+	env.Entities().Clear()
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "A", EntityRuntimeID: 620, Position: mgl32.Vec3{0, 64, 8}}, 100) // yaw 0
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "B", EntityRuntimeID: 621, Position: mgl32.Vec3{3, 64, 3}}, 100) // yaw ≈ -45
+	if yaw, _ := aimYaw(look(0, 4)); !approxDeg(yaw, 0) {
+		t.Fatalf("target_single: A expected, yaw %.2f", yaw)
+	}
+	if yaw, _ := aimYaw(look(-44, 4)); !approxDeg(yaw, 0) {
+		t.Errorf("target_single must keep A (yaw 0) when B is 1° off the crosshair, got %.2f", yaw)
+	}
+	// Switching Target Single off: now B (1° away) beats the cached A (44° away).
+	if _, err := m.SetValue("AimAssist", "target_single", false); err != nil {
+		t.Fatal(err)
+	}
+	if yaw, _ := aimYaw(look(-44, 4)); !approxDeg(yaw, -45) {
+		t.Errorf("without Target Single B should be chosen (yaw ≈ -45), got %.2f", yaw)
+	}
 }
