@@ -3,6 +3,9 @@
 package overlay
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -64,6 +67,28 @@ func (p *winPlatform) logfLine(level, format string, args ...any) {
 	}
 }
 
+// diag appends a line to %AppData%\kaxiom\overlay-debug.log so overlay
+// visibility problems can be diagnosed even when /debug is off. The file is
+// truncated when it grows beyond 512 KiB.
+func (p *winPlatform) diag(format string, args ...any) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return
+	}
+	dir = filepath.Join(dir, "kaxiom")
+	_ = os.MkdirAll(dir, 0o700)
+	path := filepath.Join(dir, "overlay-debug.log")
+	if st, err := os.Stat(path); err == nil && st.Size() > 512*1024 {
+		_ = os.Remove(path)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...))
+	_ = f.Close()
+}
+
 // winOverlay holds the Win32 resources and drawing state of the overlay
 // window. It is only touched from the overlay thread (and via posted messages
 // from other goroutines).
@@ -87,6 +112,8 @@ type winOverlay struct {
 	shown       bool
 	frameLogged bool
 	focusLogged bool
+	diagLast    time.Time
+	diagKey     string
 
 	// Minecraft window tracking.
 	mcHwnd   uintptr
@@ -177,6 +204,7 @@ func (ov *winOverlay) syncEnabled() {
 			ov.timerOn = true
 		}
 		ov.win.logfLine("info", "overlay: enabled — shown while Minecraft is the focused window")
+		ov.win.diag("enabled (window %#x)", ov.hwnd)
 		ov.render()
 	} else {
 		if ov.timerOn {
@@ -185,6 +213,7 @@ func (ov *winOverlay) syncEnabled() {
 		}
 		ov.hide()
 		ov.win.logfLine("info", "overlay: disabled")
+		ov.win.diag("disabled")
 	}
 }
 
@@ -203,7 +232,29 @@ func (ov *winOverlay) render() {
 	if !ov.svc.enabled.Load() {
 		return
 	}
+	world := ov.svc.world.Get()
+	list := ov.svc.mods.List()
+	enabled := make([]string, 0, 4)
+	for _, it := range list {
+		if it.Enabled {
+			enabled = append(enabled, it.Name)
+		}
+	}
 	x, y, w, h, focused := ov.targetRect()
+	fg := callPtr(procGetForegroundWindow)
+	var fgPID uint32
+	if fg != 0 {
+		callPtr(procGetWindowThreadProcessID, fg, uintptr(unsafe.Pointer(&fgPID)))
+	}
+	state := fmt.Sprintf("enabled=true focused=%v shown=%v mcHwnd=%#x mcPID=%d fgPID=%d rect=%dx%d@%d,%d hasLocal=%v entities=%d modules=[%s]",
+		focused, ov.shown, ov.mcHwnd, ov.mcPID, fgPID, w, h, x, y, world.HasLocal, len(world.Players), strings.Join(enabled, ","))
+	key := fmt.Sprintf("%v|%d|%d|%v|%d|%s", focused, ov.mcHwnd, ov.mcPID, world.HasLocal, len(world.Players), strings.Join(enabled, ","))
+	now := time.Now()
+	if key != ov.diagKey || now.Sub(ov.diagLast) > 2*time.Second {
+		ov.diagKey = key
+		ov.diagLast = now
+		ov.win.diag("%s", state)
+	}
 	if !focused {
 		if !ov.focusLogged {
 			ov.focusLogged = true
@@ -232,8 +283,6 @@ func (ov *winOverlay) render() {
 		return
 	}
 	ov.renderer.Font = ov.text
-	world := ov.svc.world.Get()
-	list := ov.svc.mods.List()
 	Frame(ov.renderer, world, list, ov.anim)
 	ov.pushFrame(x, y, int(w), int(h))
 }
@@ -315,9 +364,11 @@ func (ov *winOverlay) pushFrame(x, y int32, w, h int) {
 			ov.memDC, uintptr(unsafe.Pointer(&src)), 0,
 			uintptr(unsafe.Pointer(&blend)), ulwAlpha)
 		ov.win.logfLine("warn", "overlay: UpdateLayeredWindow failed (%v), window %dx%d at %d,%d", err, w, h, x, y)
+		ov.win.diag("UpdateLayeredWindow failed (%v), window %dx%d at %d,%d", err, w, h, x, y)
 	} else if ok != 0 && !ov.frameLogged {
 		ov.frameLogged = true
 		ov.win.logfLine("debug", "overlay: first frame %dx%d at %d,%d (Minecraft window %v)", w, h, x, y, ov.mcHwnd != 0)
+		ov.win.diag("first frame %dx%d at %d,%d", w, h, x, y)
 	}
 	// Keep the overlay topmost above the Minecraft window.
 	callPtr(procSetWindowPos, ov.hwnd, hwndTopmost, 0, 0, 0, 0,
