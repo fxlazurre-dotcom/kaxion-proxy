@@ -493,6 +493,8 @@ func TestServiceSmoke(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows-only overlay")
 	}
+	// Keep the test's diagnostic log out of the real %AppData%\kaxiom log.
+	t.Setenv("AppData", t.TempDir())
 	mm := testModules()
 	for _, name := range []string{"ESP", "Watermark", "ArrayList", "Coordinates"} {
 		if !mm.SetEnabled(name, true) {
