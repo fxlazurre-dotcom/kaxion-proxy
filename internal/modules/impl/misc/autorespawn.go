@@ -14,6 +14,7 @@ func Register(m *modules.Manager) {
 	m.Register(&Disabler{}, false)
 	m.Register(&FastBreak{}, false)
 	m.Register(&Animator{}, false)
+	RegisterDeviceSpoofer(m)
 }
 
 // AutoRespawn answers the server's "ready to respawn" request automatically.

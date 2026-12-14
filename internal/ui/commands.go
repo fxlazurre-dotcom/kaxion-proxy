@@ -27,13 +27,15 @@ const helpText = `Commands
   /mtu <n>                  RakNet MTU cap for the upstream leg (default 1400, 0 = no cap)
   /attempts <n>             upstream dial attempts with fresh DNS each (default 3, 1..10)
   /use <module>             toggle a module, e.g. /use PacketLogger
+  /test-clickgui [on|off]   Windows overlay (ESP, name tags, HUD; Right Shift opens ClickGUI)
   /say <text>               send a chat message through the relay
   /clear                    clear this transcript
   /quit                     exit kaxiom
 
 In Minecraft chat (relay intercepts, never reaches the server):
   .help · .modules · .speed on|off · .speed 0.3 · .settime 13000
-  .set <module> <setting> <value> · .<module> [on|off] · .openconfig`
+  .set <module> <setting> <value> · .<module> [on|off] · .openconfig
+  .test-clickgui on|off · .overlay on|off`
 
 func (m *Model) runCommand(v string) tea.Cmd {
 	fields := strings.Fields(v)
@@ -120,6 +122,20 @@ func (m *Model) runCommand(v string) tea.Cmd {
 		m.prx.SetDialAttempts(n)
 		_ = m.cfg.Save()
 		m.chatAdd("kx", fmt.Sprintf("Upstream dial attempts set to %d. Applies to new upstream dials.", n))
+	case "test-clickgui", "clickgui", "overlay":
+		on := m.ovl != nil && !m.ovl.Enabled()
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case "", "toggle":
+		case "on", "true", "1":
+			on = true
+		case "off", "false", "0":
+			on = false
+		default:
+			m.chatAdd("error", "Usage: /test-clickgui [on|off]")
+			return nil
+		}
+		m.setOverlay(on, true)
+		return nil
 	case "use", "toggle":
 		if arg == "" {
 			m.chatAdd("warn", "Usage: /use <module>, e.g. /use PacketLogger. Open the Modules tab to browse.")
@@ -159,6 +175,30 @@ func (m *Model) runCommand(v string) tea.Cmd {
 		m.chatAdd("error", fmt.Sprintf("Unknown command /%s. Type /help for the list of commands.", cmd))
 	}
 	return nil
+}
+
+// setOverlay toggles the external Windows overlay, persists the setting and
+// applies it live. announce adds a chat transcript line (only from the UI
+// thread); the log event is safe from any goroutine.
+func (m *Model) setOverlay(on, announce bool) bool {
+	if m.ovl == nil {
+		return false
+	}
+	m.cfg.Overlay = on
+	_ = m.cfg.Save()
+	m.ovl.SetEnabled(on)
+	if on {
+		m.emit(event{kind: "log", level: "info", text: "overlay enabled — press Right Shift in Minecraft to open ClickGUI"})
+		if announce {
+			m.chatAdd("kx", "Overlay enabled. Press Right Shift in Minecraft to open the ClickGUI; ESP / NameTags / HUD are drawn when those modules are enabled.")
+		}
+	} else {
+		m.emit(event{kind: "log", level: "info", text: "overlay disabled"})
+		if announce {
+			m.chatAdd("kx", "Overlay disabled.")
+		}
+	}
+	return on
 }
 
 func (m *Model) pingRemote() tea.Cmd {

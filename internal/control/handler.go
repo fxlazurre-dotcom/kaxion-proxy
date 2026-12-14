@@ -54,6 +54,12 @@ type Handler struct {
 	// Modules is the shared module manager the commands and forms operate on.
 	Modules *modules.Manager
 
+	// OverlayEnabled and SetOverlay are optional hooks wired by the UI so the
+	// in-game ".test-clickgui on|off" command controls the external overlay.
+	// When nil the command replies that the overlay hook is not available.
+	OverlayEnabled func() bool
+	SetOverlay     func(bool) bool
+
 	mu sync.Mutex
 	// formCur is the form currently active per player, formBusy counts
 	// consecutive "busy" auto-cancels and formDeadline holds the end of each

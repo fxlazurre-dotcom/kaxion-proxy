@@ -11,6 +11,7 @@ var allModules = []string{
 	"Auto Respawn", "Chat Suffix", "Packet Logger", "SetTime", "Speed",
 	"ChatBypass", "Velocity", "AirJump", "AimAssist", "ClickTP",
 	"Disabler", "FastBreak", "AntiBadEffects", "FakeXP", "Animator", "WeatherChanger",
+	"ESP", "NameTags", "HUD", "DeviceSpoofer",
 }
 
 func TestRegisterAll(t *testing.T) {
@@ -102,6 +103,31 @@ func TestRegisterAll(t *testing.T) {
 		{"Animator", "server_bound", true},
 		{"Animator", "client_bound", true},
 		{"WeatherChanger", "weather", "Clear"},
+		{"ESP", "mode", "Box"},
+		{"ESP", "color", "Accent"},
+		{"ESP", "fov", 60.0},
+		{"ESP", "max_distance", 60.0},
+		{"ESP", "line_width", 2},
+		{"ESP", "fill", false},
+		{"ESP", "show_name", true},
+		{"ESP", "show_distance", true},
+		{"NameTags", "scale", 100},
+		{"NameTags", "color", "White"},
+		{"NameTags", "show_distance", true},
+		{"NameTags", "background", true},
+		{"NameTags", "max_distance", 60.0},
+		{"HUD", "watermark", true},
+		{"HUD", "watermark_text", "kaxiom"},
+		{"HUD", "array_list", true},
+		{"HUD", "coords", true},
+		{"HUD", "color", "Accent"},
+		{"DeviceSpoofer", "device_model", "samsung SM-S911B"},
+		{"DeviceSpoofer", "device_os", "Android"},
+		{"DeviceSpoofer", "device_id_mode", "Stable random"},
+		{"DeviceSpoofer", "random_id_mode", "Stable random"},
+		{"DeviceSpoofer", "stable_seed", "kaxiom"},
+		{"DeviceSpoofer", "language", "ru_RU"},
+		{"DeviceSpoofer", "gui_scale", 0},
 	} {
 		if got := m.Value(c.module, c.key); got != c.want {
 			t.Errorf("%s.%s default = %v (%T), want %v", c.module, c.key, got, got, c.want)

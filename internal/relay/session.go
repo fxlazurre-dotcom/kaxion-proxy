@@ -15,6 +15,7 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 
 	"kaxiom/internal/modules"
+	"kaxiom/internal/overlay"
 )
 
 // clientEnv implements modules.Env for one relayed session.
@@ -136,16 +137,52 @@ func (m *Manager) handle(ctx context.Context, l *minecraft.Listener, conn *minec
 		entities:  modules.NewEntityTracker(),
 	}
 	m.notify()
+	m.publishWorld(env, true)
 	m.relay(ctx, l, conn, serverConn, env)
+	if m.clients.Load() == 0 {
+		m.world.Clear()
+	}
+}
+
+// publishWorld copies the current local player state and tracked players into
+// the overlay world store. It is called from both relay loops after every
+// forwarded packet, throttled to overlayPublishInterval (force bypasses the
+// throttle for the first update of a session).
+func (m *Manager) publishWorld(env *clientEnv, force bool) {
+	if m.world == nil {
+		return
+	}
+	now := time.Now()
+	m.pubMu.Lock()
+	if !force && now.Sub(m.lastPub) < overlayPublishInterval {
+		m.pubMu.Unlock()
+		return
+	}
+	m.lastPub = now
+	m.pubMu.Unlock()
+
+	w := overlay.World{Players: env.entities.Players()}
+	if pos, ok := env.local.Position(); ok {
+		pitch, yaw, _ := env.local.Rotation()
+		w.HasLocal = true
+		w.Pos = pos
+		w.Yaw = yaw
+		w.Pitch = pitch
+	}
+	m.world.Set(w)
 }
 
 // newDialer builds the gophertunnel dialer for an upstream connection: Xbox
 // token source, the client's own client data, transparent resource pack
 // acceptance (with the on-disk pack cache) and the debug packet tracer.
 func (m *Manager) newDialer(conn *minecraft.Conn, debug bool) minecraft.Dialer {
+	clientData := conn.ClientData()
+	if m.cfg.AdjustClientData != nil {
+		m.cfg.AdjustClientData(&clientData)
+	}
 	dialer := minecraft.Dialer{
 		TokenSource: m.cfg.TokenSource(),
-		ClientData:  conn.ClientData(),
+		ClientData:  clientData,
 		ErrorLog:    slog.New(slog.DiscardHandler),
 		// Accept resource packs transparently so joining never stalls.
 		DownloadResourcePack: func(id uuid.UUID, version string, current, total int) bool { return true },
@@ -272,6 +309,7 @@ func (m *Manager) relay(ctx context.Context, l *minecraft.Listener, conn, server
 				// Local player state reflects what actually went upstream
 				// (after the module pipeline rewrote the packet).
 				env.local.ObserveServerbound(out)
+				m.publishWorld(env, false)
 			}
 		}
 	}()
@@ -315,6 +353,7 @@ func (m *Manager) relay(ctx context.Context, l *minecraft.Listener, conn, server
 				// What the client actually received drives the local motion /
 				// rotation state used by later modules.
 				env.local.ObserveClientbound(out, env.runtimeID)
+				m.publishWorld(env, false)
 			}
 		}
 	}()

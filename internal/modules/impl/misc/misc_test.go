@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/go-gl/mathgl/mgl32"
+	"github.com/sandertv/gophertunnel/minecraft/protocol"
+	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 
 	"kaxiom/internal/modules"
@@ -202,6 +204,114 @@ func TestFastBreak(t *testing.T) {
 	m.Process(env, modules.Clientbound, auth)
 	if pkts := env.ClientPackets(); len(pkts) != 0 {
 		t.Error("clientbound packets must not trigger FastBreak")
+	}
+}
+
+func TestDeviceSpoofer(t *testing.T) {
+	m, _ := setup(t, "DeviceSpoofer")
+	vals := m.ValuesSnapshot()["DeviceSpoofer"]
+	base := login.ClientData{DeviceModel: "Original", DeviceOS: protocol.DeviceIOS, DeviceID: "orig-id", ClientRandomID: 42, LanguageCode: "en_GB"}
+	data := base
+	ApplyDeviceSpoof(&data, vals, func() int64 { return 12345 })
+	if data.DeviceModel != "samsung SM-S911B" {
+		t.Errorf("DeviceModel = %q", data.DeviceModel)
+	}
+	if data.DeviceOS != protocol.DeviceAndroid {
+		t.Errorf("DeviceOS = %v, want Android", data.DeviceOS)
+	}
+	if data.LanguageCode != "ru_RU" {
+		t.Errorf("LanguageCode = %q", data.LanguageCode)
+	}
+	wantID := StableDeviceID("kaxiom", "samsung SM-S911B")
+	if string(data.DeviceID) != wantID || len(wantID) != 32 {
+		t.Errorf("DeviceID = %q, want stable %q", data.DeviceID, wantID)
+	}
+	if data.ClientRandomID != StableClientRandomID("kaxiom", "samsung SM-S911B") || data.ClientRandomID <= 0 {
+		t.Errorf("ClientRandomID = %d", data.ClientRandomID)
+	}
+	// Stable across calls, different seed/model → different IDs.
+	again := base
+	ApplyDeviceSpoof(&again, vals, func() int64 { return 999 })
+	if again.DeviceID != data.DeviceID || again.ClientRandomID != data.ClientRandomID {
+		t.Error("stable IDs must not depend on the random source")
+	}
+
+	// Custom model/id/seed/language/scale and Windows OS.
+	for k, v := range map[string]any{
+		"device_model": "Custom", "custom_model": "My PC", "device_os": "Windows",
+		"device_id_mode": "Custom", "custom_device_id": "deadbeef", "random_id_mode": "Keep client",
+		"stable_seed": "seed2", "language": "en_US", "gui_scale": 3,
+	} {
+		if _, err := m.SetValue("DeviceSpoofer", k, v); err != nil {
+			t.Fatalf("set %s: %v", k, err)
+		}
+	}
+	vals = m.ValuesSnapshot()["DeviceSpoofer"]
+	data = base
+	ApplyDeviceSpoof(&data, vals, nil)
+	if data.DeviceModel != "My PC" || data.DeviceOS != protocol.DeviceWin10 || data.DeviceID != "deadbeef" ||
+		data.ClientRandomID != 42 || data.LanguageCode != "en_US" || data.GUIScale != 3 {
+		t.Errorf("custom spoof = %+v", data)
+	}
+
+	// Keep client for everything leaves the original data alone.
+	for k, v := range map[string]any{
+		"device_model": "Keep client", "device_os": "Keep client", "device_id_mode": "Keep client",
+		"random_id_mode": "Keep client", "language": "",
+	} {
+		if _, err := m.SetValue("DeviceSpoofer", k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vals = m.ValuesSnapshot()["DeviceSpoofer"]
+	data = base
+	ApplyDeviceSpoof(&data, vals, nil)
+	if data.DeviceModel != base.DeviceModel || data.DeviceOS != base.DeviceOS || data.DeviceID != base.DeviceID ||
+		data.ClientRandomID != base.ClientRandomID || data.LanguageCode != base.LanguageCode {
+		t.Errorf("Keep client changed the data: %+v", data)
+	}
+
+	// Random each login differs per call and respects a positive random id.
+	for k, v := range map[string]any{
+		"device_model": "Keep client", "device_os": "Android", "device_id_mode": "Random each login",
+		"random_id_mode": "Random each login", "stable_seed": "seed2", "language": "en_US", "gui_scale": 0,
+	} {
+		if _, err := m.SetValue("DeviceSpoofer", k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vals = m.ValuesSnapshot()["DeviceSpoofer"]
+	a, b := base, base
+	ApplyDeviceSpoof(&a, vals, func() int64 { return 111 })
+	ApplyDeviceSpoof(&b, vals, func() int64 { return 222 })
+	if a.DeviceID == b.DeviceID || a.DeviceID == "" || a.DeviceID == base.DeviceID {
+		t.Errorf("random device IDs should differ: %q vs %q", a.DeviceID, b.DeviceID)
+	}
+	if a.ClientRandomID != 111 || b.ClientRandomID != 222 {
+		t.Errorf("random client ids = %d, %d", a.ClientRandomID, b.ClientRandomID)
+	}
+
+	// AdjustClientData hook only touches data while the module is enabled and
+	// uses the stored module values. setup enabled the module, so disable it
+	// for the first check.
+	m.SetEnabled("DeviceSpoofer", false)
+	d := base
+	hook := AdjustClientData(m)
+	hook(&d)
+	if d.DeviceID != base.DeviceID || d.ClientRandomID != base.ClientRandomID {
+		t.Error("disabled DeviceSpoofer must not change ClientData")
+	}
+	// Enable and switch back to stable mode.
+	m.SetEnabled("DeviceSpoofer", true)
+	for k, v := range map[string]any{"device_id_mode": "Stable random", "random_id_mode": "Stable random", "device_model": "Google Pixel 8"} {
+		if _, err := m.SetValue("DeviceSpoofer", k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d = base
+	hook(&d)
+	if d.DeviceModel != "Google Pixel 8" || d.DeviceID != login.DeviceID(StableDeviceID("seed2", "Google Pixel 8")) {
+		t.Errorf("enabled hook did not apply spoof: model=%q id=%q", d.DeviceModel, d.DeviceID)
 	}
 }
 

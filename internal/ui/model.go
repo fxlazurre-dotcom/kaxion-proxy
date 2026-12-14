@@ -25,6 +25,8 @@ import (
 	"kaxiom/internal/config"
 	"kaxiom/internal/control"
 	"kaxiom/internal/modules"
+	"kaxiom/internal/modules/impl/misc"
+	"kaxiom/internal/overlay"
 	"kaxiom/internal/relay"
 )
 
@@ -36,11 +38,12 @@ const (
 	tabAccount
 	tabProxy
 	tabModules
+	tabDevice
 	tabLogs
 	tabCount
 )
 
-var tabNames = [tabCount]string{"Chat", "Account", "Proxy", "Modules", "Logs"}
+var tabNames = [tabCount]string{"Chat", "Account", "Proxy", "Modules", "Device", "Logs"}
 
 type line struct {
 	role string // user, kx, error, warn, dim
@@ -77,9 +80,10 @@ type Model struct {
 	auth *auth.Manager
 	mods *modules.Manager
 	prx  *relay.Manager
+	ovl  *overlay.Service
 
 	input    textinput.Model
-	editMode string // "", "listen", "remote"
+	editMode string // "", "listen", "remote", "device:<setting key>"
 
 	logVP    viewport.Model
 	logDirty bool // log viewport needs rebuilding from m.logs
@@ -100,6 +104,7 @@ type Model struct {
 	proxyState   relay.State
 	proxyBusy    bool
 	modIdx       int
+	devIdx       int
 	pendingStart bool // start the relay right after sign-in completes
 
 	spinner   spinner.Model
@@ -127,6 +132,8 @@ func New(cfg *config.Config, am *auth.Manager, mm *modules.Manager) *Model {
 	// The control handler serves the in-game "." commands and config forms; its
 	// Handle method is plugged into the relay as the serverbound hook.
 	ctrl := control.NewHandler(mm)
+	ctrl.OverlayEnabled = func() bool { return m.ovl != nil && m.ovl.Enabled() }
+	ctrl.SetOverlay = func(on bool) bool { return m.setOverlay(on, false) }
 	m.prx = relay.NewManager(relay.Config{
 		Modules:     mm,
 		TokenSource: am.TokenSource,
@@ -136,12 +143,21 @@ func New(cfg *config.Config, am *auth.Manager, mm *modules.Manager) *Model {
 		OnState: func(s relay.State) {
 			m.emit(event{kind: "proxy_state", state: s})
 		},
-		Debug:   func() bool { return m.debugOn.Load() },
-		PackDir: config.Path("packs"),
-		Control: ctrl.Handle,
+		Debug:            func() bool { return m.debugOn.Load() },
+		PackDir:          config.Path("packs"),
+		Control:          ctrl.Handle,
+		AdjustClientData: misc.AdjustClientData(mm),
 	})
 	m.prx.SetRakNetMTU(cfg.RakNetMTU)
 	m.prx.SetDialAttempts(cfg.DialAttempts)
+	// External Windows overlay (ESP, name tags, HUD, Right Shift ClickGUI).
+	// It is created disabled; "/test-clickgui on" or the saved config enables it.
+	m.ovl = overlay.NewService(mm, m.prx.World(), func(level, format string, args ...any) {
+		m.emit(event{kind: "log", level: level, text: fmt.Sprintf(format, args...)})
+	})
+	if cfg.Overlay {
+		m.ovl.SetEnabled(true)
+	}
 	// Every module change (from the TUI, from "/"-commands or from in-game "."
 	// commands and the config form) is persisted through this single callback.
 	mm.SetOnChange(func() {
@@ -202,6 +218,9 @@ func (m *Model) emit(ev event) {
 
 // Shutdown stops the relay and persists settings. Call it after the program exits.
 func (m *Model) Shutdown() {
+	if m.ovl != nil {
+		m.ovl.Close()
+	}
 	m.prx.Stop()
 	if m.cfg != nil {
 		m.cfg.Modules = m.mods.Snapshot()

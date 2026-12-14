@@ -17,12 +17,16 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"time"
+
 	"github.com/df-mc/go-nethernet/endpoint"
 	"github.com/sandertv/gophertunnel/minecraft"
+	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 	"golang.org/x/oauth2"
 
 	"kaxiom/internal/modules"
+	"kaxiom/internal/overlay"
 )
 
 // State is a snapshot of the relay for the UI.
@@ -68,6 +72,9 @@ type Config struct {
 	// module pipeline. Returning true means the packet was consumed by kaxiom
 	// itself (in-game "." commands, config form responses) and is not forwarded.
 	Control func(env modules.Env, pk packet.Packet) bool
+	// AdjustClientData, when set, is called on the copied login ClientData
+	// right before every upstream dial (used by the DeviceSpoofer module).
+	AdjustClientData func(*login.ClientData)
 }
 
 // defaultRakNetMTU mirrors config.DefaultRakNetMTU without importing config.
@@ -105,7 +112,20 @@ type Manager struct {
 	clients  atomic.Int64
 	toServer atomic.Uint64
 	toClient atomic.Uint64
+
+	// world is the snapshot rendered by the external overlay (published from
+	// the active session; throttled to pubInterval).
+	world   *overlay.Store
+	pubMu   sync.Mutex
+	lastPub time.Time
 }
+
+// overlayPublishInterval throttles overlay world updates: the overlay renders
+// at ~60 fps, so publishing more often than this only wastes CPU.
+const overlayPublishInterval = 12 * time.Millisecond
+
+// World returns the overlay world store updated by active relay sessions.
+func (m *Manager) World() *overlay.Store { return m.world }
 
 // NewManager creates a relay manager. Call Start to begin listening.
 func NewManager(cfg Config) *Manager {
@@ -123,6 +143,7 @@ func NewManager(cfg Config) *Manager {
 	}
 	return &Manager{
 		cfg:             cfg,
+		world:           overlay.NewStore(),
 		activeConns:     map[*minecraft.Conn]*minecraft.Conn{},
 		rakNetMTUv:      defaultRakNetMTU,
 		dialAttemptsVal: defaultDialAttempts,

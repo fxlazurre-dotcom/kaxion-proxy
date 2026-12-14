@@ -43,6 +43,7 @@ func (h *Handler) runCommand(env modules.Env, cmd string, args []string) {
 		replyChat(env, "§f.settime [ticks] §7— set & enable SetTime, e.g. §f.settime 13000")
 		replyChat(env, "§f.speed [value|on|off] §7— toggle Speed or set its speed (0.05–1.0)")
 		replyChat(env, "§f.openconfig §7— open the interactive config: pick a module, tap to change")
+		replyChat(env, "§f.test-clickgui [on|off] §7— enable / disable the Windows overlay (ESP, name tags, HUD, RShift ClickGUI)")
 
 	case "modules", "mods", "list":
 		list := mm.List()
@@ -61,6 +62,36 @@ func (h *Handler) runCommand(env modules.Env, cmd string, args []string) {
 
 	case "openconfig", "config", "gui", "menu":
 		h.openFormMenu(env)
+
+	case "test-clickgui", "clickgui", "overlay":
+		if h.SetOverlay == nil {
+			replyChat(env, "§cOverlay is not available in this build.")
+			return
+		}
+		cur := false
+		if h.OverlayEnabled != nil {
+			cur = h.OverlayEnabled()
+		}
+		on := !cur
+		if len(args) > 0 {
+			switch strings.ToLower(args[0]) {
+			case "on", "true", "1":
+				on = true
+			case "off", "false", "0":
+				on = false
+			case "toggle":
+				on = !cur
+			default:
+				replyChat(env, "§cUsage: .test-clickgui [on|off]")
+				return
+			}
+		}
+		on = h.SetOverlay(on)
+		if on {
+			replyChat(env, "§aOverlay §7enabled — press §fRight Shift §7in game to open ClickGUI")
+		} else {
+			replyChat(env, "§cOverlay §7disabled")
+		}
 
 	case "set":
 		// .set <module> <setting> <value...>

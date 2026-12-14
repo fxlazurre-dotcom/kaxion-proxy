@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"kaxiom/internal/modules"
 	"kaxiom/internal/relay"
 )
 
@@ -97,6 +99,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+	case tabDevice:
+		if inputEmpty {
+			switch key {
+			case "up", "k":
+				m.devIdx--
+				m.clampDeviceIdx()
+				return m, nil
+			case "down", "j":
+				m.devIdx++
+				m.clampDeviceIdx()
+				return m, nil
+			}
+		}
 	case tabAccount:
 		if m.loggingIn && inputEmpty && m.deviceCode.UserCode != "" {
 			switch key {
@@ -149,8 +164,83 @@ func (m *Model) primaryAction() tea.Cmd {
 		}
 	case tabModules:
 		m.toggleSelected()
+	case tabDevice:
+		m.deviceActivate()
 	}
 	return nil
+}
+
+// clampDeviceIdx keeps the Device tab cursor inside the rows.
+func (m *Model) clampDeviceIdx() {
+	info, ok := m.mods.Info("DeviceSpoofer")
+	if !ok {
+		m.devIdx = 0
+		return
+	}
+	m.devIdx = clamp(m.devIdx, 0, len(deviceRows(info))-1)
+}
+
+// deviceActivate performs the Enter action on the selected Device tab row:
+// toggles Enabled, flips bools, cycles enums and opens the prompt for text and
+// number fields.
+func (m *Model) deviceActivate() {
+	info, ok := m.mods.Info("DeviceSpoofer")
+	if !ok {
+		return
+	}
+	rows := deviceRows(info)
+	m.devIdx = clamp(m.devIdx, 0, len(rows)-1)
+	row := rows[m.devIdx]
+	if !row.HasSetting {
+		on, _ := m.mods.Toggle("DeviceSpoofer")
+		if on {
+			m.chatAdd("kx", "DeviceSpoofer enabled — applies on the next upstream dial.")
+		} else {
+			m.chatAdd("kx", "DeviceSpoofer disabled.")
+		}
+		return
+	}
+	cur := info.Values[row.Key]
+	switch row.Setting.Type {
+	case modules.TypeBool:
+		b, _ := cur.(bool)
+		if v, err := m.mods.SetValue("DeviceSpoofer", row.Key, !b); err != nil {
+			m.chatAdd("error", err.Error())
+		} else {
+			m.chatAdd("kx", fmt.Sprintf("DeviceSpoofer.%s = %s", row.Key, modules.FormatValue(v)))
+		}
+	case modules.TypeEnum:
+		s, _ := cur.(string)
+		opts := row.Setting.Options
+		next := ""
+		for i, o := range opts {
+			if o == s {
+				next = opts[(i+1)%len(opts)]
+				break
+			}
+		}
+		if next == "" && len(opts) > 0 {
+			next = opts[0]
+		}
+		if v, err := m.mods.SetValue("DeviceSpoofer", row.Key, next); err != nil {
+			m.chatAdd("error", err.Error())
+		} else {
+			m.chatAdd("kx", fmt.Sprintf("DeviceSpoofer.%s = %s", row.Key, modules.FormatValue(v)))
+		}
+	default:
+		m.setEditMode("device:" + row.Key)
+		m.input.SetValue(modules.FormatValue(cur))
+	}
+}
+
+// deviceSubmit applies a text/number edit from the prompt.
+func (m *Model) deviceSubmit(key, raw string) {
+	val, err := m.mods.SetValue("DeviceSpoofer", key, raw)
+	if err != nil {
+		m.chatAdd("error", err.Error())
+		return
+	}
+	m.chatAdd("kx", fmt.Sprintf("DeviceSpoofer.%s = %s", key, modules.FormatValue(val)))
 }
 
 func (m *Model) submit(v string) tea.Cmd {
@@ -167,6 +257,10 @@ func (m *Model) submit(v string) tea.Cmd {
 			m.cfg.Remote = r
 			_ = m.cfg.Save()
 			m.chatAdd("kx", "Remote server set to "+r+".")
+		default:
+			if strings.HasPrefix(mode, "device:") {
+				m.deviceSubmit(strings.TrimPrefix(mode, "device:"), v)
+			}
 		}
 		return nil
 	}

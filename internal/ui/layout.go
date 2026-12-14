@@ -90,6 +90,8 @@ func (m *Model) View() string {
 		body = m.renderProxy(w, bodyH)
 	case tabModules:
 		body = m.renderModules(w, bodyH)
+	case tabDevice:
+		body = m.renderDevice(w, bodyH)
 	case tabLogs:
 		body = m.renderLogs(w, bodyH)
 	}
@@ -159,6 +161,8 @@ func (m *Model) hintText() string {
 		return "enter start / stop · /listen <addr> · /remote <target> · /debug · /mtu <n> · /attempts <n>"
 	case tabModules:
 		return "↑/↓ select · enter toggle · tab switch view"
+	case tabDevice:
+		return "↑/↓ select · enter toggle / cycle / edit · tab switch view"
 	case tabLogs:
 		return "↑/↓ scroll · pgup/pgdn · tab switch view"
 	}
@@ -179,6 +183,11 @@ func (m *Model) renderPrompt(w int) string {
 	case "remote":
 		label = "remote ❯ "
 		placeholder = "e.g. lifeboat, host:19132 (RakNet) or http://host:19132 (NetherNet)"
+	default:
+		if strings.HasPrefix(m.editMode, "device:") {
+			label = "value ❯ "
+			placeholder = "new value for " + strings.TrimPrefix(m.editMode, "device:") + " (Esc cancels)"
+		}
 	}
 	m.input.Placeholder = placeholder
 	labelW := lipgloss.Width(label)
