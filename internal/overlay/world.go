@@ -174,12 +174,14 @@ func (s *Store) GetAt(now time.Time) World {
 	var w World
 	if s.hasLoc {
 		w.HasLocal = true
-		// The camera eye is PlayerAuthInput.Position itself (Bedrock player
-		// packet positions are already at eye level) plus the crouch/swim
-		// offset; the vertical prediction uses jump gravity when airborne.
-		w.Pos = sampleVecPhysics(&s.local.pos, now, !s.local.onGround, s.local.onGround)
-		w.Yaw = sampleAngle(&s.local.yaw, now)
-		w.Pitch = sampleAngle(&s.local.pitch, now)
+		// Camera position and rotation are the latest raw packet values — the
+		// same thing the reference client uses. Extrapolating past the last
+		// sample made every box drift away from its hitbox while turning or
+		// moving (the error direction depends on the camera rotation). Only
+		// the smooth crouch/swim eye offset is interpolated.
+		w.Pos = s.local.pos.cur
+		w.Yaw = s.local.yaw.cur
+		w.Pitch = s.local.pitch.cur
 		w.OnGround = s.local.onGround
 		w.EyeOffset = s.local.eyeOffsetAt(now)
 		w.Sneaking = s.local.eyeTarget == -0.35
@@ -189,12 +191,13 @@ func (s *Store) GetAt(now time.Time) World {
 		w.Players = make([]modules.TrackedEntity, 0, len(s.players))
 		for _, tr := range s.players {
 			e := tr.ent
-			e.Pos = sampleVecPhysics(&tr.pos, now, true, false)
+			// Entities are interpolated from the previous sample to the
+			// current one over the tick interval (like the game and the
+			// reference ESP), never extrapolated beyond the latest packet.
+			e.Pos = sampleVecInterp(&tr.pos, now)
 			if tr.pos.inited {
 				dt := tr.pos.curT.Sub(tr.pos.prevT)
 				if dt > 0 {
-					// Per-tick velocity derived from the last two samples
-					// (scale to a 50 ms tick).
 					v := tr.pos.cur.Sub(tr.pos.prev).Mul(float32(tickDuration) / float32(dt))
 					e.Velocity = v
 				} else {
@@ -280,71 +283,27 @@ func vecDiff(a, b mgl32.Vec3) float32 {
 	return d[0] + d[1] + d[2]
 }
 
-// extrapolationFraction returns how far past the current sample to
-// extrapolate, in units of the last interval. It is 0 when there is no
-// previous sample yet, grows linearly with time since curT up to 1.0, and
-// returns -1 when the stream went silent for too long (then the current value
-// is held without extrapolation).
-func extrapolationFraction(cPrevT, cCurT, now time.Time) (float32, bool) {
-	if cPrevT.IsZero() || cCurT.IsZero() || !now.After(cCurT) {
-		return 0, true
+// sampleVecInterp interpolates a channel from its previous sample to its
+// current sample over the measured tick interval. At the moment a new sample
+// arrives the rendered value is the previous one and glides to the new one
+// over the next interval — the same one-tick interpolation the game applies
+// to remote entities. It never overshoots past the latest packet.
+func sampleVecInterp(c *vecChannel, now time.Time) mgl32.Vec3 {
+	if !c.inited {
+		return c.cur
 	}
-	dt := cCurT.Sub(cPrevT)
+	dt := c.curT.Sub(c.prevT)
 	if dt <= 0 {
-		return 0, true
-	}
-	f := float32(now.Sub(cCurT)) / float32(dt)
-	if f > 1.25 {
-		return 0, false // stream stopped: hold the current value
-	}
-	if f > 1 {
-		f = 1
-	}
-	return f, true
-}
-
-// sampleVecPhysics extrapolates c to now. With gravity enabled, a vertical
-// delta is advanced with Bedrock's airborne physics (v' = (v - 0.08) * 0.98)
-// for the predicted next tick instead of linearly, so jumping/falling boxes do
-// not overshoot.
-func sampleVecPhysics(c *vecChannel, now time.Time, gravity, grounded bool) mgl32.Vec3 {
-	if !c.inited {
 		return c.cur
 	}
-	f, ok := extrapolationFraction(c.prevT, c.curT, now)
-	if !ok || f <= 0 {
+	alpha := float32(now.Sub(c.curT)) / float32(dt)
+	if alpha < 0 {
+		alpha = 0
+	}
+	if alpha >= 1 {
 		return c.cur
 	}
-	delta := c.cur.Sub(c.prev)
-	if grounded {
-		// Standing on the ground: never predict downward/upward drift, only
-		// horizontal sliding.
-		out := c.cur
-		out[0] += delta.X() * f
-		out[2] += delta.Z() * f
-		return out
-	}
-	if gravity && math.Abs(float64(delta.Y())) > 0.02 {
-		nextDY := (delta.Y() - 0.08) * 0.98
-		out := c.cur
-		out[0] += delta.X() * f
-		out[1] += nextDY * f
-		out[2] += delta.Z() * f
-		return out
-	}
-	return c.cur.Add(delta.Mul(f))
-}
-
-func sampleAngle(c *angleChannel, now time.Time) float32 {
-	if !c.inited {
-		return c.cur
-	}
-	f, ok := extrapolationFraction(c.prevT, c.curT, now)
-	if !ok || f <= 0 {
-		return c.cur
-	}
-	dyaw := wrapDeg(float64(c.cur - c.prev))
-	return c.cur + float32(dyaw)*f
+	return c.prev.Add(c.cur.Sub(c.prev).Mul(alpha))
 }
 
 // Camera projects 3D world points onto the 2D overlay.

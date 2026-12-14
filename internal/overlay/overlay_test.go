@@ -74,43 +74,29 @@ func TestStoreInterpolation(t *testing.T) {
 	if math.Abs(float64(w.Pos.Z()-0.5)) > 1e-4 || math.Abs(float64(w.Yaw-10)) > 1e-4 {
 		t.Fatalf("at curT: pos=%v yaw=%v", w.Pos, w.Yaw)
 	}
-	// Half a tick later: extrapolated halfway to the next tick.
+	// The local camera is the latest raw packet sample (like the reference
+	// client): no extrapolation past it, so boxes stay glued to their
+	// hitboxes while the camera turns or stops.
 	w = s.GetAt(t1.Add(25 * time.Millisecond))
-	if math.Abs(float64(w.Pos.Z()-0.75)) > 1e-3 {
-		t.Errorf("mid-tick Z = %v, want 0.75 (smooth between ticks)", w.Pos.Z())
+	if math.Abs(float64(w.Pos.Z()-0.5)) > 1e-4 || math.Abs(float64(w.Yaw-10)) > 1e-4 {
+		t.Errorf("local camera must stay at the latest sample: pos=%v yaw=%v", w.Pos, w.Yaw)
 	}
-	if math.Abs(float64(w.Yaw-15)) > 1e-3 {
-		t.Errorf("mid-tick yaw = %v, want 15", w.Yaw)
-	}
-	// Yaw wrap: extrapolating across the ±180° boundary must take the short
-	// way round (10° → -175° is a +175° step; halfway past cur is -87.5°).
-	t2 := t1.Add(50 * time.Millisecond)
-	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 1.0}, Yaw: -175, Pitch: 0}, t2)
-	w = s.GetAt(t2.Add(25 * time.Millisecond))
-	if math.Abs(wrapDeg(float64(w.Yaw-(-87.5)))) > 1e-2 {
-		t.Errorf("wrapped mid-tick yaw = %v, want -87.5", w.Yaw)
-	}
-	// Stream silence: no further samples, extrapolation must not run away.
-	w = s.GetAt(t2.Add(2 * time.Second))
-	if math.Abs(float64(w.Pos.Z()-1.0)) > 1e-4 || math.Abs(float64(w.Yaw-(-175))) > 1e-4 {
+	// Stream silence: values simply stay where the last packet put them.
+	w = s.GetAt(t1.Add(2 * time.Second))
+	if math.Abs(float64(w.Pos.Z()-0.5)) > 1e-4 || math.Abs(float64(w.Yaw-10)) > 1e-4 {
 		t.Errorf("stale stream must hold current values, got pos=%v yaw=%v", w.Pos, w.Yaw)
 	}
-	// Stationary tick resets velocity: a sample with the same value after
-	// ~one interval zeroes the extrapolation.
+	// Turning across ±180° is stored verbatim.
+	t2 := t1.Add(50 * time.Millisecond)
+	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 1.0}, Yaw: -175, Pitch: 0}, t2)
+	if w = s.GetAt(t2.Add(25 * time.Millisecond)); math.Abs(float64(w.Yaw-(-175))) > 1e-4 {
+		t.Errorf("wrapped yaw = %v, want -175", w.Yaw)
+	}
+	// Stationary tick keeps the same value.
 	t3 := t2.Add(50 * time.Millisecond)
 	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 1.0}, Yaw: -175, Pitch: 0}, t3)
-	w = s.GetAt(t3.Add(25 * time.Millisecond))
-	if math.Abs(float64(w.Pos.Z()-1.0)) > 1e-4 || math.Abs(float64(w.Yaw-(-175))) > 1e-4 {
-		t.Errorf("stationary sample should stop extrapolation, got pos=%v yaw=%v", w.Pos, w.Yaw)
-	}
-
-	// Near ±180°: turning 175° → -175° is +10°, half a tick later = -170°.
-	wrapStore := NewStore()
-	tw := time.Unix(2000, 0)
-	wrapStore.SetAt(World{HasLocal: true, Yaw: 175}, tw)
-	wrapStore.SetAt(World{HasLocal: true, Yaw: -175}, tw.Add(50*time.Millisecond))
-	if wy := wrapStore.GetAt(tw.Add(75 * time.Millisecond)).Yaw; math.Abs(wrapDeg(float64(wy-(-170)))) > 1e-2 {
-		t.Errorf("wrap crossing yaw = %v, want -170", wy)
+	if w = s.GetAt(t3.Add(25 * time.Millisecond)); math.Abs(float64(w.Pos.Z()-1.0)) > 1e-4 {
+		t.Errorf("stationary sample pos=%v, want z=1", w.Pos)
 	}
 
 	// Entities are interpolated independently of the local player. Seq 2 at
@@ -120,13 +106,19 @@ func TestStoreInterpolation(t *testing.T) {
 	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{0, 64, 5}, UpdateSeq: 1}}}, now)
 	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{1, 64, 5}, UpdateSeq: 2}}}, now.Add(50*time.Millisecond))
 	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0.25}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{1, 64, 5}, UpdateSeq: 2}}}, now.Add(60*time.Millisecond))
-	w = s.GetAt(now.Add(75 * time.Millisecond)) // 25 ms after the entity's 50 ms tick
+	w = s.GetAt(now.Add(75 * time.Millisecond)) // 25 ms into the entity's 50 ms interpolation
 	if len(w.Players) != 1 {
 		t.Fatalf("players = %v", w.Players)
 	}
-	if math.Abs(float64(w.Players[0].Pos.X()-1.5)) > 1e-3 {
-		t.Errorf("entity mid-tick X = %v, want 1.5", w.Players[0].Pos.X())
+	// Entities interpolate from the previous sample (0) to the current (1)
+	// over the tick interval: halfway is 0.5 (never ahead of the latest packet).
+	if math.Abs(float64(w.Players[0].Pos.X()-0.5)) > 1e-3 {
+		t.Errorf("entity mid-tick X = %v, want 0.5", w.Players[0].Pos.X())
 	}
+	if w2 := s.GetAt(now.Add(110 * time.Millisecond)); math.Abs(float64(w2.Players[0].Pos.X()-1.0)) > 1e-3 {
+		t.Errorf("entity after the interval X = %v, want 1.0", w2.Players[0].Pos.X())
+	}
+	w = s.GetAt(now.Add(75 * time.Millisecond))
 	if w.Players[0].Velocity.X() < 0.9 || w.Players[0].Velocity.X() > 1.1 {
 		t.Errorf("entity velocity = %v, want ≈1 block/tick", w.Players[0].Velocity)
 	}
@@ -139,11 +131,10 @@ func TestStoreInterpolation(t *testing.T) {
 	// Entity-only snapshot 35 ms later with the same local seq 2 (would have
 	// wrongly zeroed the velocity with the old time heuristic).
 	seqStore.SetAt(World{HasLocal: true, LocalSeq: 2, Pos: mgl32.Vec3{0, 64, 0.5}, Yaw: 10}, base.Add(85*time.Millisecond))
-	if lw := seqStore.GetAt(base.Add(100 * time.Millisecond)); math.Abs(float64(lw.Pos.Z()-1.0)) > 1e-3 || math.Abs(float64(lw.Yaw-20)) > 1e-3 {
-		t.Errorf("entity-only snapshot disturbed local smoothing: z=%v yaw=%v", lw.Pos.Z(), lw.Yaw)
+	if lw := seqStore.GetAt(base.Add(100 * time.Millisecond)); math.Abs(float64(lw.Pos.Z()-0.5)) > 1e-3 || math.Abs(float64(lw.Yaw-10)) > 1e-3 {
+		t.Errorf("entity-only snapshot disturbed local state: z=%v yaw=%v", lw.Pos.Z(), lw.Yaw)
 	}
-	// The next local tick (seq 3) with the same value means "stopped" and
-	// zeroes the extrapolation.
+	// The next local tick (seq 3) with the same value keeps the position.
 	seqStore.SetAt(World{HasLocal: true, LocalSeq: 3, Pos: mgl32.Vec3{0, 64, 0.5}, Yaw: 10}, base.Add(100*time.Millisecond))
 	if lw := seqStore.GetAt(base.Add(120 * time.Millisecond)); math.Abs(float64(lw.Pos.Z()-0.5)) > 1e-3 || math.Abs(float64(lw.Yaw-10)) > 1e-3 {
 		t.Errorf("stopped local tick should hold: z=%v yaw=%v", lw.Pos.Z(), lw.Yaw)
