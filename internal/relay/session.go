@@ -161,7 +161,7 @@ func (m *Manager) publishWorld(env *clientEnv, force bool) {
 	m.lastPub = now
 	m.pubMu.Unlock()
 
-	w := overlay.World{Players: env.entities.Players()}
+	w := overlay.World{Players: env.entities.Entities()}
 	if pos, ok := env.local.Position(); ok {
 		pitch, yaw, _ := env.local.Rotation()
 		w.HasLocal = true

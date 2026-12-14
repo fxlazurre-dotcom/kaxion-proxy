@@ -18,9 +18,9 @@ func Register(m *modules.Manager) {
 	debug.Register(m)         // Packet Logger
 	chat.Register(m)          // ChatBypass, ChatSuffix
 	misc.Register(m)          // Auto Respawn, Disabler, FastBreak, Animator, DeviceSpoofer
-	hud.Register(m)           // HUD (overlay watermark / module list / coords)
+	hud.Register(m)           // Watermark, ArrayList, Coordinates (overlay HUD elements)
 	visual.Register(m)        // SetTime, AntiBadEffects, FakeXP, WeatherChanger
-	visual.RegisterOverlay(m) // ESP, NameTags (overlay drawing)
+	visual.RegisterOverlay(m) // ESP (classic style overlay ESP with name tags)
 	motion.Register(m)        // Speed, AirJump, ClickTP
 	combat.Register(m)        // Velocity, AimAssist
 }

@@ -40,13 +40,15 @@ const (
 
 // formCtx describes the kaxiom form currently active for a player:
 //
-//	menu    — list of modules (form with buttons)
-//	module  — screen of one module: buttons for "Enabled", every setting and "Back"
-//	setting — popup with a single slider (numbers) or text input (strings)
+//	categories — list of module categories (Combat, Motion, Visual, HUD, Misc, Chat, Debug)
+//	menu       — list of modules in one category (form with buttons)
+//	module     — screen of one module: buttons for "Enabled", every setting and "Back"
+//	setting    — popup with a single slider (numbers) or text input (strings)
 type formCtx struct {
-	kind   string
-	module string
-	key    string
+	kind     string
+	category string
+	module   string
+	key      string
 }
 
 // Handler holds the config form state of all players and the timing settings.

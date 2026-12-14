@@ -122,18 +122,22 @@ func (s *PlayerState) OnGround() bool {
 // it is ignored as a target.
 const EntityStaleAfter = 15 * time.Second
 
-// TrackedEntity is another player seen by the client.
+// TrackedEntity is another entity (player or mob/item actor) seen by the client.
 type TrackedEntity struct {
 	RuntimeID uint64
 	Username  string
+	IsPlayer  bool
 	Pos       mgl32.Vec3
-	Pitch     float32
-	Yaw       float32
-	lastSeen  time.Time
+	// Velocity is the last observed per-tick movement delta (blocks/tick).
+	Velocity mgl32.Vec3
+	Pitch    float32
+	Yaw      float32
+	lastSeen time.Time
 }
 
-// EntityTracker follows the other players around the local player using the
-// clientbound AddPlayer / MovePlayer / RemoveActor packets.
+// EntityTracker follows the entities around the local player using the
+// clientbound AddPlayer / AddActor / MovePlayer / MoveActorAbsolute /
+// MoveActorDelta / RemoveActor packets.
 type EntityTracker struct {
 	mu       sync.Mutex
 	entities map[uint64]*TrackedEntity
@@ -142,6 +146,17 @@ type EntityTracker struct {
 // NewEntityTracker returns an empty tracker.
 func NewEntityTracker() *EntityTracker {
 	return &EntityTracker{entities: map[uint64]*TrackedEntity{}}
+}
+
+// moveEntity updates an entity's position and records its per-tick velocity.
+func (t *EntityTracker) moveEntity(id uint64, pos mgl32.Vec3, now time.Time) {
+	e, ok := t.entities[id]
+	if !ok {
+		return
+	}
+	e.Velocity = pos.Sub(e.Pos)
+	e.Pos = pos
+	e.lastSeen = now
 }
 
 // ObserveClientbound feeds a clientbound packet into the tracker. The local
@@ -156,10 +171,26 @@ func (t *EntityTracker) ObserveClientbound(pk packet.Packet, localRuntimeID uint
 		t.entities[p.EntityRuntimeID] = &TrackedEntity{
 			RuntimeID: p.EntityRuntimeID,
 			Username:  p.Username,
+			IsPlayer:  true,
 			Pos:       p.Position,
 			Pitch:     p.Pitch,
 			Yaw:       p.Yaw,
 			lastSeen:  time.Now(),
+		}
+		t.mu.Unlock()
+	case *packet.AddActor:
+		if p.EntityRuntimeID == localRuntimeID || p.EntityRuntimeID == 0 {
+			return
+		}
+		now := time.Now()
+		t.mu.Lock()
+		t.entities[p.EntityRuntimeID] = &TrackedEntity{
+			RuntimeID: p.EntityRuntimeID,
+			Pos:       p.Position,
+			Velocity:  p.Velocity,
+			Pitch:     p.Pitch,
+			Yaw:       p.Yaw,
+			lastSeen:  now,
 		}
 		t.mu.Unlock()
 	case *packet.MovePlayer:
@@ -168,6 +199,7 @@ func (t *EntityTracker) ObserveClientbound(pk packet.Packet, localRuntimeID uint
 		}
 		t.mu.Lock()
 		if e, ok := t.entities[p.EntityRuntimeID]; ok {
+			e.Velocity = p.Position.Sub(e.Pos)
 			e.Pos = p.Position
 			e.Pitch = p.Pitch
 			e.Yaw = p.Yaw
@@ -181,10 +213,7 @@ func (t *EntityTracker) ObserveClientbound(pk packet.Packet, localRuntimeID uint
 			return
 		}
 		t.mu.Lock()
-		if e, ok := t.entities[p.EntityRuntimeID]; ok {
-			e.Pos = p.Position
-			e.lastSeen = time.Now()
-		}
+		t.moveEntity(p.EntityRuntimeID, p.Position, time.Now())
 		t.mu.Unlock()
 	case *packet.MoveActorDelta:
 		// MoveActorDelta carries only the position components that changed.
@@ -203,8 +232,7 @@ func (t *EntityTracker) ObserveClientbound(pk packet.Packet, localRuntimeID uint
 			if v, has := p.PositionZ.Value(); has {
 				pos[2] = v
 			}
-			e.Pos = pos
-			e.lastSeen = time.Now()
+			t.moveEntity(p.EntityRuntimeID, pos, time.Now())
 		}
 		t.mu.Unlock()
 	case *packet.RemoveActor:
@@ -223,6 +251,22 @@ func (t *EntityTracker) Clear() {
 
 // Players returns a snapshot of the currently known, non-stale players.
 func (t *EntityTracker) Players() []TrackedEntity {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	out := make([]TrackedEntity, 0, len(t.entities))
+	for _, e := range t.entities {
+		if !e.IsPlayer || now.Sub(e.lastSeen) > EntityStaleAfter {
+			continue
+		}
+		out = append(out, *e)
+	}
+	return out
+}
+
+// Entities returns a snapshot of every currently known, non-stale entity
+// (players and non-player actors), used by the overlay ESP All Objects mode.
+func (t *EntityTracker) Entities() []TrackedEntity {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
@@ -248,7 +292,7 @@ func (t *EntityTracker) BestTarget(eye mgl32.Vec3, yaw, maxRange, fov float32) (
 		found    bool
 	)
 	for _, e := range t.entities {
-		if e.Username == "" || now.Sub(e.lastSeen) > EntityStaleAfter {
+		if !e.IsPlayer || e.Username == "" || now.Sub(e.lastSeen) > EntityStaleAfter {
 			continue
 		}
 		targetEye := e.Pos.Add(mgl32.Vec3{0, 1.62, 0})

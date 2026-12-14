@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -13,41 +14,116 @@ import (
 // This file builds the config forms (module list, module screen, setting
 // popup) and decodes the values the client sends back.
 
-// buildMenuForm renders the root form: one button per module (with category and
-// ON/OFF state in the label) plus a Close button. It is a Bedrock menu form, so
-// the response is simply the index of the tapped button.
-func (h *Handler) buildMenuForm() []byte {
-	list := h.Modules.List()
-	buttons := make([]map[string]any, 0, len(list)+1)
-	for _, it := range list {
-		state := "§cOFF"
-		if it.Enabled {
-			state = "§aON"
+// categoryOrder is the category sidebar order used by ".openconfig" (same as
+// the ClickGUI category order). Categories that are not listed here follow
+// alphabetically.
+var categoryOrder = []string{"Combat", "Motion", "Visual", "HUD", "Misc", "Chat", "Debug"}
+
+// categories returns the categories that currently have at least one module,
+// plus the modules of each category.
+func (h *Handler) categories() ([]string, map[string][]modules.Info) {
+	byCat := map[string][]modules.Info{}
+	present := map[string]bool{}
+	for _, it := range h.Modules.List() {
+		byCat[it.Category] = append(byCat[it.Category], it)
+		present[it.Category] = true
+	}
+	out := make([]string, 0, len(present))
+	for _, c := range categoryOrder {
+		if present[c] {
+			out = append(out, c)
+			delete(present, c)
+		}
+	}
+	rest := make([]string, 0, len(present))
+	for c := range present {
+		rest = append(rest, c)
+	}
+	sort.Strings(rest)
+	return append(out, rest...), byCat
+}
+
+// buildCategoriesForm renders the root form: one button per module category
+// (with module/enabled counts) plus a Close button.
+func (h *Handler) buildCategoriesForm() []byte {
+	cats, byCat := h.categories()
+	buttons := make([]map[string]any, 0, len(cats)+1)
+	for _, cat := range cats {
+		mods := byCat[cat]
+		on := 0
+		for _, it := range mods {
+			if it.Enabled {
+				on++
+			}
 		}
 		buttons = append(buttons, map[string]any{
-			"text": fmt.Sprintf("§l%s§r §7[%s] %s", it.Name, it.Category, state),
+			"text": fmt.Sprintf("§l%s§r §7— %d modules, §a%d ON", cat, len(mods), on),
 		})
 	}
 	buttons = append(buttons, map[string]any{"text": "§7Close"})
 	form := map[string]any{
 		"type":    "form",
 		"title":   "kaxiom • config",
-		"content": "§7Pick a module to configure.\n§7Every tap applies instantly — ESC just goes back.",
+		"content": "§7Pick a category.\n§7Every tap applies instantly — ESC just goes back.",
 		"buttons": buttons,
 	}
 	data, _ := json.Marshal(form)
 	return data
 }
 
-// menuTargets returns, in button order, the module name behind every button of
-// the module list form. An empty name is the Close button.
-func (h *Handler) menuTargets() []string {
-	list := h.Modules.List()
-	out := make([]string, 0, len(list)+1)
-	for _, it := range list {
-		out = append(out, it.Name)
+// categoryTargets returns, in button order, the category behind every button
+// of the categories form. An empty string is the Close button.
+func (h *Handler) categoryTargets() []string {
+	cats, _ := h.categories()
+	return append(cats, "")
+}
+
+// buildMenuForm renders the module list of one category: one button per module
+// (with ON/OFF state in the label), then "Back to categories" and "Close".
+func (h *Handler) buildMenuForm(category string) []byte {
+	_, byCat := h.categories()
+	mods := byCat[category]
+	buttons := make([]map[string]any, 0, len(mods)+2)
+	for _, it := range mods {
+		state := "§cOFF"
+		if it.Enabled {
+			state = "§aON"
+		}
+		buttons = append(buttons, map[string]any{
+			"text": fmt.Sprintf("§l%s§r %s", it.Name, state),
+		})
 	}
-	return append(out, "")
+	buttons = append(buttons,
+		map[string]any{"text": "§7← Back to categories"},
+		map[string]any{"text": "§7Close"},
+	)
+	form := map[string]any{
+		"type":    "form",
+		"title":   "kaxiom • " + category,
+		"content": fmt.Sprintf("§7Pick a module in §f%s§7 to configure.\n§7Every tap applies instantly — ESC just goes back.", category),
+		"buttons": buttons,
+	}
+	data, _ := json.Marshal(form)
+	return data
+}
+
+// menuTarget describes one button of a category module list.
+type menuTarget struct {
+	kind   string // "module", "back" or "close"
+	module string
+}
+
+// menuTargets returns, in button order, what every button of the module list
+// of a category does.
+func (h *Handler) menuTargets(category string) []menuTarget {
+	_, byCat := h.categories()
+	mods := byCat[category]
+	out := make([]menuTarget, 0, len(mods)+2)
+	for _, it := range mods {
+		out = append(out, menuTarget{kind: "module", module: it.Name})
+	}
+	out = append(out, menuTarget{kind: "back"}, menuTarget{kind: "close"})
+	return out
 }
 
 // moduleAction describes what one button of a module screen does.

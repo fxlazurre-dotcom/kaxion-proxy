@@ -150,8 +150,9 @@ func New(cfg *config.Config, am *auth.Manager, mm *modules.Manager) *Model {
 	})
 	m.prx.SetRakNetMTU(cfg.RakNetMTU)
 	m.prx.SetDialAttempts(cfg.DialAttempts)
-	// External Windows overlay (ESP, name tags, HUD, Right Shift ClickGUI).
-	// It is created disabled; "/test-clickgui on" or the saved config enables it.
+	// External Windows overlay (ESP and HUD elements), shown only while the
+	// Minecraft window is focused. It is created disabled; "/test-clickgui on"
+	// or the saved config enables it.
 	m.ovl = overlay.NewService(mm, m.prx.World(), func(level, format string, args ...any) {
 		m.emit(event{kind: "log", level: level, text: fmt.Sprintf(format, args...)})
 	})

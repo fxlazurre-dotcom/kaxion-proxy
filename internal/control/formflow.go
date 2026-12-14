@@ -13,15 +13,17 @@ import (
 // This file holds the config form flow: which form is active per player, when
 // it is (re)sent, how responses are dispatched and what the buttons do.
 //
-// Config UI ("NPC GUI"): module list → module screen → single-setting popup.
+// Config UI ("NPC GUI", the in-game counterpart of the ClickGUI): category list
+// → module list of that category → module screen → single-setting popup.
 //
 // Every tap on a button (enable/disable, toggle, cycle enum, Back) is applied
 // immediately and the screen is re-sent with the updated state. That is what
 // makes closing the config (ESC / X) safe: there is no pending "Save" step —
 // whatever was tapped is already applied, and ESC simply goes one level up
-// (setting popup → module screen → module list → closed). Bedrock does not
-// send the edited values when a custom form is dismissed, only "null", so a
-// slider/text popup needs its Submit button; ESC there cancels just that value.
+// (setting popup → module screen → module list → category list → closed).
+// Bedrock does not send the edited values when a custom form is dismissed, only
+// "null", so a slider/text popup needs its Submit button; ESC there cancels
+// just that value.
 
 // configFormID identifies kaxiom's own modal forms. Responses with this ID are
 // consumed by the handler and never forwarded to the upstream server.
@@ -64,9 +66,12 @@ func (h *Handler) sendCurrentForm(env modules.Env, attempt int) {
 		what string
 	)
 	switch ctx.kind {
+	case "categories":
+		data = h.buildCategoriesForm()
+		what = "category list"
 	case "menu":
-		data = h.buildMenuForm()
-		what = "module list"
+		data = h.buildMenuForm(ctx.category)
+		what = ctx.category + " modules"
 	case "module":
 		var ok bool
 		data, _, ok = h.buildModuleForm(ctx.module)
@@ -108,12 +113,13 @@ func (h *Handler) sendCurrentForm(env modules.Env, attempt int) {
 }
 
 func (h *Handler) openFormMenu(env modules.Env) {
-	h.showForm(env, formCtx{kind: "menu"}, h.openDelay)
+	h.showForm(env, formCtx{kind: "categories"}, h.openDelay)
 }
 
-// tryFormResponse handles a response to kaxiom's module list, module screen or
-// setting popup. It reports whether the response belonged to kaxiom (and was
-// consumed); responses to the real server's forms have other IDs and pass.
+// tryFormResponse handles a response to kaxiom's category list, module list,
+// module screen or setting popup. It reports whether the response belonged to
+// kaxiom (and was consumed); responses to the real server's forms have other
+// IDs and pass.
 func (h *Handler) tryFormResponse(env modules.Env, resp *packet.ModalFormResponse) bool {
 	if resp.FormID != configFormID {
 		return false
@@ -131,8 +137,8 @@ func (h *Handler) tryFormResponse(env modules.Env, resp *packet.ModalFormRespons
 
 	// Closed without submitting: ESC / X, or the game auto-cancelled it as busy.
 	if !hasData || len(raw) == 0 || trimmed == "null" {
-		h.debugf(env, "[%s] config form not submitted: kind=%s module=%q reason=%d (present=%v) data=%q",
-			player, ctx.kind, ctx.module, reason, hasReason, trimmed)
+		h.debugf(env, "[%s] config form not submitted: kind=%s category=%q module=%q reason=%d (present=%v) data=%q",
+			player, ctx.kind, ctx.category, ctx.module, reason, hasReason, trimmed)
 		if hasReason && reason == packet.ModalFormCancelReasonUserBusy {
 			// The game had another screen open (chat still closing, another
 			// form, …) and silently dropped the form. Keep retrying until the
@@ -153,13 +159,15 @@ func (h *Handler) tryFormResponse(env modules.Env, resp *packet.ModalFormRespons
 			return true
 		}
 		// ESC / X: everything tapped so far is already applied, so just go one
-		// level up: setting popup → module screen → module list → closed.
+		// level up: setting popup → module screen → module list → categories → closed.
 		h.resetFormWindow(player)
 		switch ctx.kind {
 		case "setting":
-			h.showForm(env, formCtx{kind: "module", module: ctx.module}, h.transitionDelay)
+			h.showForm(env, formCtx{kind: "module", category: ctx.category, module: ctx.module}, h.transitionDelay)
 		case "module":
-			h.showForm(env, formCtx{kind: "menu"}, h.transitionDelay)
+			h.showForm(env, formCtx{kind: "menu", category: ctx.category}, h.transitionDelay)
+		case "menu":
+			h.showForm(env, formCtx{kind: "categories"}, h.transitionDelay)
 		default:
 			h.clearFormWindow(player)
 			replyChat(env, "§7Config closed — changes were applied as you tapped them.")
@@ -168,16 +176,16 @@ func (h *Handler) tryFormResponse(env modules.Env, resp *packet.ModalFormRespons
 	}
 
 	h.resetFormWindow(player)
-	h.debugf(env, "[%s] config form submit: kind=%s module=%q key=%q data=%s",
-		player, ctx.kind, ctx.module, ctx.key, truncateText(trimmed, 300))
+	h.debugf(env, "[%s] config form submit: kind=%s category=%q module=%q key=%q data=%s",
+		player, ctx.kind, ctx.category, ctx.module, ctx.key, truncateText(trimmed, 300))
 
 	switch ctx.kind {
-	case "menu":
-		targets := h.menuTargets()
+	case "categories":
+		targets := h.categoryTargets()
 		idx, ok := parseIndex(raw)
 		if !ok || idx < 0 || idx >= len(targets) {
-			replyChat(env, "§cUnexpected module list selection (%s) — reopening.", truncateText(trimmed, 40))
-			h.showForm(env, formCtx{kind: "menu"}, h.transitionDelay)
+			replyChat(env, "§cUnexpected category selection (%s) — reopening.", truncateText(trimmed, 40))
+			h.showForm(env, formCtx{kind: "categories"}, h.transitionDelay)
 			return true
 		}
 		if targets[idx] == "" { // Close
@@ -185,17 +193,36 @@ func (h *Handler) tryFormResponse(env modules.Env, resp *packet.ModalFormRespons
 			replyChat(env, "§7Config closed — changes were applied as you tapped them.")
 			return true
 		}
-		h.showForm(env, formCtx{kind: "module", module: targets[idx]}, h.transitionDelay)
+		h.showForm(env, formCtx{kind: "menu", category: targets[idx]}, h.transitionDelay)
+
+	case "menu":
+		targets := h.menuTargets(ctx.category)
+		idx, ok := parseIndex(raw)
+		if !ok || idx < 0 || idx >= len(targets) {
+			replyChat(env, "§cUnexpected module list selection (%s) — reopening.", truncateText(trimmed, 40))
+			h.showForm(env, formCtx{kind: "menu", category: ctx.category}, h.transitionDelay)
+			return true
+		}
+		t := targets[idx]
+		switch t.kind {
+		case "close":
+			h.clearFormWindow(player)
+			replyChat(env, "§7Config closed — changes were applied as you tapped them.")
+		case "back":
+			h.showForm(env, formCtx{kind: "categories"}, h.transitionDelay)
+		default:
+			h.showForm(env, formCtx{kind: "module", category: ctx.category, module: t.module}, h.transitionDelay)
+		}
 
 	case "module":
 		_, actions, ok := h.buildModuleForm(ctx.module)
 		idx, parsed := parseIndex(raw)
 		if !ok || !parsed || idx < 0 || idx >= len(actions) {
 			replyChat(env, "§cUnexpected selection in the %s screen (%s) — reopening.", ctx.module, truncateText(trimmed, 40))
-			h.showForm(env, formCtx{kind: "module", module: ctx.module}, h.transitionDelay)
+			h.showForm(env, formCtx{kind: "module", category: ctx.category, module: ctx.module}, h.transitionDelay)
 			return true
 		}
-		h.handleModuleAction(env, ctx.module, actions[idx])
+		h.handleModuleAction(env, ctx.category, ctx.module, actions[idx])
 
 	case "setting":
 		info, ok := h.Modules.Info(ctx.module)
@@ -205,13 +232,13 @@ func (h *Handler) tryFormResponse(env modules.Env, resp *packet.ModalFormRespons
 		}
 		setting, found := modules.FindSetting(info.Settings, ctx.key)
 		if !found {
-			h.showForm(env, formCtx{kind: "module", module: ctx.module}, h.transitionDelay)
+			h.showForm(env, formCtx{kind: "module", category: ctx.category, module: ctx.module}, h.transitionDelay)
 			return true
 		}
 		val, ok := decodeSingleValue(raw)
 		if !ok {
 			replyChat(env, "§cCould not read the value for %s.%s from the form (%s).", ctx.module, ctx.key, truncateText(trimmed, 40))
-			h.showForm(env, formCtx{kind: "module", module: ctx.module}, h.transitionDelay)
+			h.showForm(env, formCtx{kind: "module", category: ctx.category, module: ctx.module}, h.transitionDelay)
 			return true
 		}
 		stored, err := h.Modules.SetValue(ctx.module, setting.Key, val)
@@ -221,21 +248,21 @@ func (h *Handler) tryFormResponse(env modules.Env, resp *packet.ModalFormRespons
 			env.Logf("info", "[%s] .openconfig: %s.%s = %s", player, ctx.module, setting.Key, modules.FormatValue(stored))
 			replyChat(env, "§a%s.%s §7= §f%s", ctx.module, setting.Key, modules.FormatValue(stored))
 		}
-		h.showForm(env, formCtx{kind: "module", module: ctx.module}, h.transitionDelay)
+		h.showForm(env, formCtx{kind: "module", category: ctx.category, module: ctx.module}, h.transitionDelay)
 	}
 	return true
 }
 
 // handleModuleAction applies one tapped button of a module screen and re-sends
 // the updated screen (or opens the setting popup).
-func (h *Handler) handleModuleAction(env modules.Env, module string, act moduleAction) {
+func (h *Handler) handleModuleAction(env modules.Env, category, module string, act moduleAction) {
 	mm := h.Modules
 	player := env.PlayerName()
 	transition := h.transitionDelay
 
 	switch act.kind {
 	case "back":
-		h.showForm(env, formCtx{kind: "menu"}, transition)
+		h.showForm(env, formCtx{kind: "menu", category: category}, transition)
 
 	case "enabled":
 		on, _ := mm.Toggle(module)
@@ -245,7 +272,7 @@ func (h *Handler) handleModuleAction(env modules.Env, module string, act moduleA
 			state = "§aON"
 		}
 		replyChat(env, "§f%s §7→ %s", module, state)
-		h.showForm(env, formCtx{kind: "module", module: module}, transition)
+		h.showForm(env, formCtx{kind: "module", category: category, module: module}, transition)
 
 	case "setting":
 		s := act.setting
@@ -259,7 +286,7 @@ func (h *Handler) handleModuleAction(env modules.Env, module string, act moduleA
 				env.Logf("info", "[%s] .openconfig: %s.%s = %v", player, module, s.Key, next)
 				replyChat(env, "§a%s.%s §7→ §f%v", module, s.Key, next)
 			}
-			h.showForm(env, formCtx{kind: "module", module: module}, transition)
+			h.showForm(env, formCtx{kind: "module", category: category, module: module}, transition)
 		case modules.TypeEnum:
 			next := nextOption(s.Options, fmt.Sprint(cur))
 			if _, err := mm.SetValue(module, s.Key, next); err != nil {
@@ -268,10 +295,10 @@ func (h *Handler) handleModuleAction(env modules.Env, module string, act moduleA
 				env.Logf("info", "[%s] .openconfig: %s.%s = %s", player, module, s.Key, next)
 				replyChat(env, "§a%s.%s §7→ §f%s", module, s.Key, next)
 			}
-			h.showForm(env, formCtx{kind: "module", module: module}, transition)
+			h.showForm(env, formCtx{kind: "module", category: category, module: module}, transition)
 		default:
 			// Numeric / string: open the slider / text popup for this value.
-			h.showForm(env, formCtx{kind: "setting", module: module, key: s.Key}, transition)
+			h.showForm(env, formCtx{kind: "setting", category: category, module: module, key: s.Key}, transition)
 		}
 	}
 }

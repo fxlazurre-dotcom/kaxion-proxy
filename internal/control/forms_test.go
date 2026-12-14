@@ -142,6 +142,34 @@ func openMenu(t *testing.T, h *Handler, env *cmdEnv) menuForm {
 	return parseMenu(t, lastForm(t, env))
 }
 
+// openCategory opens .openconfig and taps the category button, returning the
+// module list form of that category.
+func openCategory(t *testing.T, h *Handler, env *cmdEnv, category string) menuForm {
+	t.Helper()
+	cats := openMenu(t, h, env)
+	if !strings.Contains(cats.Title, "config") {
+		t.Fatalf("root form title = %q, want category list", cats.Title)
+	}
+	return parseMenu(t, tap(t, h, env, buttonIndex(t, cats, category)))
+}
+
+// openModule navigates .openconfig → category → module and returns the module
+// screen.
+func openModule(t *testing.T, h *Handler, env *cmdEnv, module string) menuForm {
+	t.Helper()
+	cat := ""
+	for _, it := range h.Modules.List() {
+		if it.Name == module {
+			cat = it.Category
+		}
+	}
+	if cat == "" {
+		t.Fatalf("unknown module %q", module)
+	}
+	menu := openCategory(t, h, env, cat)
+	return parseMenu(t, tap(t, h, env, buttonIndex(t, menu, module)))
+}
+
 func TestFormOpenDelayDefaults(t *testing.T) {
 	h := NewHandler(modules.NewManager())
 	if h.openDelay <= 0 || h.transitionDelay <= 0 || h.retryDelay <= 0 {
@@ -256,19 +284,20 @@ func TestOpenConfigMenuListsModules(t *testing.T) {
 	if formCount(env) != 1 {
 		t.Fatalf("expected exactly one form, got %d", formCount(env))
 	}
-	menu := parseMenu(t, lastForm(t, env))
+	cats := parseMenu(t, lastForm(t, env))
 
-	// Every module has its own button showing state, plus a Close button.
-	if len(menu.Buttons) != len(mm.List())+1 {
-		t.Errorf("menu has %d buttons for %d modules: %v", len(menu.Buttons), len(mm.List()), menu.buttonTexts())
-	}
-	for _, it := range mm.List() {
-		idx := buttonIndex(t, menu, it.Name)
-		if !strings.Contains(menu.Buttons[idx].Text, "OFF") || !strings.Contains(menu.Buttons[idx].Text, it.Category) {
-			t.Errorf("button for %s = %q", it.Name, menu.Buttons[idx].Text)
+	// Root form lists categories (like the ClickGUI) plus a Close button.
+	wantCats := []string{"Combat", "Motion", "Visual", "HUD", "Misc", "Debug", "Chat"}
+	for _, cat := range wantCats {
+		idx := buttonIndex(t, cats, cat)
+		if !strings.Contains(cats.Buttons[idx].Text, "ON") {
+			t.Errorf("category button %s = %q, want module/ON counts", cat, cats.Buttons[idx].Text)
 		}
 	}
-	closeIdx := buttonIndex(t, menu, "Close")
+	if len(cats.Buttons) != len(wantCats)+1 {
+		t.Errorf("category form has %d buttons, want %d categories + Close: %v", len(cats.Buttons), len(wantCats), cats.buttonTexts())
+	}
+	closeIdx := buttonIndex(t, cats, "Close")
 
 	// Close button: closes with a message, no new form.
 	respond(t, h, env, formResponse(strconv.Itoa(closeIdx)))
@@ -279,17 +308,49 @@ func TestOpenConfigMenuListsModules(t *testing.T) {
 		t.Errorf("Close reply = %q", env.lastText())
 	}
 
-	// A quoted index (some client builds) opens the module screen too.
-	menu = openMenu(t, h, env)
-	respond(t, h, env, formResponse(`"`+strconv.Itoa(buttonIndex(t, menu, "Speed"))+`"`))
-	if title := parseMenu(t, lastForm(t, env)).Title; !strings.Contains(title, "Speed") {
-		t.Errorf("quoted index opened %q", title)
+	// A quoted index (some client builds) opens the category module list too;
+	// the category list contains exactly its modules plus Back and Close.
+	cats = openMenu(t, h, env)
+	motionIdx := buttonIndex(t, cats, "Motion")
+	respond(t, h, env, formResponse(`"`+strconv.Itoa(motionIdx)+`"`))
+	menu := parseMenu(t, lastForm(t, env))
+	if !strings.Contains(menu.Title, "Motion") {
+		t.Fatalf("quoted category index opened %q", menu.Title)
+	}
+	nMotion := 0
+	for _, it := range mm.List() {
+		if it.Category == "Motion" {
+			nMotion++
+			idx := buttonIndex(t, menu, it.Name)
+			if !strings.Contains(menu.Buttons[idx].Text, "OFF") {
+				t.Errorf("button for %s = %q", it.Name, menu.Buttons[idx].Text)
+			}
+		}
+	}
+	if len(menu.Buttons) != nMotion+2 {
+		t.Errorf("Motion menu has %d buttons, want %d modules + Back + Close: %v", len(menu.Buttons), nMotion, menu.buttonTexts())
+	}
+	// Tapping a module opens its screen.
+	mod := parseMenu(t, tap(t, h, env, buttonIndex(t, menu, "Speed")))
+	if !strings.Contains(mod.Title, "Speed") {
+		t.Fatalf("module screen title = %q", mod.Title)
 	}
 
-	// ESC on the Speed module screen → back to the menu; ESC on the menu → closed.
+	// ESC: module screen → category list → categories → closed.
 	respond(t, h, env, nullResponse())
 	menu = parseMenu(t, lastForm(t, env))
+	if !strings.Contains(menu.Title, "Motion") {
+		t.Errorf("ESC from module should return to the Motion list, got %q", menu.Title)
+	}
 	respond(t, h, env, nullResponse())
+	cats = parseMenu(t, lastForm(t, env))
+	if !strings.Contains(cats.Title, "config") {
+		t.Errorf("ESC from category list should return to categories, got %q", cats.Title)
+	}
+	respond(t, h, env, nullResponse())
+	if formCount(env) != 0 || !strings.Contains(env.lastText(), "Config closed") {
+		t.Errorf("ESC on categories should close the config, forms=%d reply=%q", formCount(env), env.lastText())
+	}
 	// After the form is closed, stale responses are swallowed (not forwarded upstream).
 	if !h.Handle(env, formResponse("0")) {
 		t.Error("stale kaxiom form response must be consumed")
@@ -299,28 +360,34 @@ func TestOpenConfigMenuListsModules(t *testing.T) {
 		t.Error("foreign form response must be forwarded")
 	}
 
-	// Out-of-range / garbage menu selection is answered with an error and the
-	// menu is reopened.
+	// Out-of-range / garbage category selection is answered with an error and
+	// the category list is reopened.
 	openMenu(t, h, env)
 	env.toClient = nil
 	h.Handle(env, formResponse("999"))
-	if !strings.Contains(strings.Join(env.textReplies(), "\n"), "Unexpected module list selection") {
+	if !strings.Contains(strings.Join(env.textReplies(), "\n"), "Unexpected category selection") {
 		t.Errorf("out-of-range selection reply = %v", env.textReplies())
 	}
 	if got := parseMenu(t, lastForm(t, env)); !strings.Contains(got.Title, "config") {
-		t.Errorf("after bad selection the menu should reopen, got %q", got.Title)
+		t.Errorf("after bad selection the category list should reopen, got %q", got.Title)
 	}
 	env.toClient = nil
 	h.Handle(env, formResponse("garbage"))
 	if formCount(env) != 1 {
-		t.Error("garbage selection should reopen the menu")
+		t.Error("garbage selection should reopen the category list")
+	}
+
+	// Back to categories from a module list works too.
+	menu = openCategory(t, h, env, "Motion")
+	cats = parseMenu(t, tap(t, h, env, buttonIndex(t, menu, "Back to categories")))
+	if !strings.Contains(cats.Title, "config") {
+		t.Errorf("Back to categories returned %q", cats.Title)
 	}
 }
 
 func TestOpenConfigModuleScreenTapsApplyInstantly(t *testing.T) {
 	h, mm, env := newTestHandler()
-	menu := openMenu(t, h, env)
-	mod := parseMenu(t, tap(t, h, env, buttonIndex(t, menu, "Speed")))
+	mod := openModule(t, h, env, "Speed")
 	if !strings.Contains(mod.Title, "Speed") {
 		t.Fatalf("module screen title = %q", mod.Title)
 	}
@@ -369,14 +436,17 @@ func TestOpenConfigModuleScreenTapsApplyInstantly(t *testing.T) {
 		t.Errorf("fake sprint button = %q", mod.Buttons[buttonIndex(t, mod, "Fake Sprint")].Text)
 	}
 
-	// Back → module list, which now shows Speed as ON.
-	menu = parseMenu(t, tap(t, h, env, buttonIndex(t, mod, "Back to modules")))
+	// Back → Motion module list, which now shows Speed as ON.
+	menu := parseMenu(t, tap(t, h, env, buttonIndex(t, mod, "Back to modules")))
+	if !strings.Contains(menu.Title, "Motion") {
+		t.Errorf("Back should return to the Motion list, got %q", menu.Title)
+	}
 	if !strings.Contains(menu.Buttons[buttonIndex(t, menu, "Speed")].Text, "ON") {
 		t.Errorf("menu after Back = %q", menu.buttonTexts())
 	}
 
 	// Bad selection inside a module screen → error reply + screen reopened.
-	_ = parseMenu(t, tap(t, h, env, buttonIndex(t, menu, "Pack")))
+	_ = openModule(t, h, env, "Packet Logger")
 	env.toClient = nil
 	h.Handle(env, formResponse("77"))
 	if !strings.Contains(strings.Join(env.textReplies(), "\n"), "Unexpected selection") {
@@ -389,8 +459,7 @@ func TestOpenConfigModuleScreenTapsApplyInstantly(t *testing.T) {
 
 func TestOpenConfigSliderAndInputPopups(t *testing.T) {
 	h, mm, env := newTestHandler()
-	menu := openMenu(t, h, env)
-	mod := parseMenu(t, tap(t, h, env, buttonIndex(t, menu, "Speed")))
+	mod := openModule(t, h, env, "Speed")
 
 	// Tap the Speed setting → a popup with exactly one slider, no labels.
 	req := tap(t, h, env, buttonIndex(t, mod, "Speed:"))
@@ -486,8 +555,7 @@ func TestOpenConfigSliderAndInputPopups(t *testing.T) {
 	mod = parseMenu(t, lastForm(t, env))
 
 	// SetTime slider: 0..24000, default = current, large value as quoted string.
-	menu = parseMenu(t, tap(t, h, env, buttonIndex(t, mod, "Back to modules")))
-	mod = parseMenu(t, tap(t, h, env, buttonIndex(t, menu, "SetTime")))
+	mod = openModule(t, h, env, "SetTime")
 	req = tap(t, h, env, buttonIndex(t, mod, "Time (ticks)"))
 	popup = parseSettingForm(t, req)
 	c = popup.Content[0]
@@ -504,8 +572,7 @@ func TestOpenConfigSliderAndInputPopups(t *testing.T) {
 	mod = parseMenu(t, lastForm(t, env))
 
 	// Chat Suffix: string popup with a single input control.
-	menu = parseMenu(t, tap(t, h, env, buttonIndex(t, mod, "Back to modules")))
-	mod = parseMenu(t, tap(t, h, env, buttonIndex(t, menu, "Chat Suffix")))
+	mod = openModule(t, h, env, "Chat Suffix")
 	req = tap(t, h, env, buttonIndex(t, mod, "Suffix:"))
 	popup = parseSettingForm(t, req)
 	if len(popup.Content) != 1 || popup.Content[0].Type != "input" {
@@ -535,8 +602,7 @@ func TestOpenConfigSliderAndInputPopups(t *testing.T) {
 
 func TestOpenConfigEscGoesBackAndKeepsAppliedChanges(t *testing.T) {
 	h, mm, env := newTestHandler()
-	menu := openMenu(t, h, env)
-	mod := parseMenu(t, tap(t, h, env, buttonIndex(t, menu, "SetTime")))
+	mod := openModule(t, h, env, "SetTime")
 
 	// Turn SetTime on with a tap — applied immediately, no Save needed.
 	mod = parseMenu(t, tap(t, h, env, buttonIndex(t, mod, "Enabled")))
@@ -551,10 +617,13 @@ func TestOpenConfigEscGoesBackAndKeepsAppliedChanges(t *testing.T) {
 	}
 	mod = parseMenu(t, lastForm(t, env))
 
-	// ESC on the module screen → back to the module list; SetTime is still ON
-	// and the slider value is still applied.
+	// ESC on the module screen → back to the Visual module list; SetTime is
+	// still ON and the slider value is still applied.
 	respond(t, h, env, nullResponse())
-	menu = parseMenu(t, lastForm(t, env))
+	menu := parseMenu(t, lastForm(t, env))
+	if !strings.Contains(menu.Title, "Visual") {
+		t.Errorf("ESC should return to the Visual list, got %q", menu.Title)
+	}
 	if !strings.Contains(menu.Buttons[buttonIndex(t, menu, "SetTime")].Text, "ON") {
 		t.Errorf("menu after ESC = %q", menu.buttonTexts())
 	}
@@ -562,11 +631,14 @@ func TestOpenConfigEscGoesBackAndKeepsAppliedChanges(t *testing.T) {
 		t.Errorf("changes lost after ESC: enabled=%v time=%v", mm.Enabled("SetTime"), mm.Value("SetTime", "time"))
 	}
 
-	// ESC on the module list → config closes with a message, no form is re-sent,
-	// and everything tapped so far stays applied.
+	// ESC on the category module list → category list; ESC there → config closes.
+	respond(t, h, env, nullResponse())
+	if got := parseMenu(t, lastForm(t, env)); !strings.Contains(got.Title, "config") {
+		t.Errorf("ESC from module list should return to categories, got %q", got.Title)
+	}
 	respond(t, h, env, nullResponse())
 	if formCount(env) != 0 {
-		t.Error("ESC on the module list must not send another form")
+		t.Error("ESC on the category list must not send another form")
 	}
 	if !strings.Contains(env.lastText(), "Config closed") || !strings.Contains(env.lastText(), "applied") {
 		t.Errorf("close reply = %q", env.lastText())

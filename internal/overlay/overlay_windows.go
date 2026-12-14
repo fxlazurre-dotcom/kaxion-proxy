@@ -81,18 +81,16 @@ type winOverlay struct {
 
 	renderer *Renderer
 	text     *gdiText
-	gui      GUIState
-	layout   *GUILayout
+	anim     *AnimState
 
-	timerOn      bool
-	rshiftHeld   bool // previous polled state of Right Shift
-	clickThrough bool
-	dragging     bool
-	dragHit      Hit
-	frameLogged  bool
+	timerOn     bool
+	shown       bool
+	frameLogged bool
+	focusLogged bool
 
 	// Minecraft window tracking.
 	mcHwnd   uintptr
+	mcPID    uint32
 	lastScan time.Time
 }
 
@@ -120,6 +118,7 @@ func (p *winPlatform) run(s *Service) {
 	}
 	callPtr(procRegisterClassExW, uintptr(unsafe.Pointer(&wc)))
 
+	// The overlay is always click-through and never activates: it only draws.
 	exStyle := uintptr(wsExLayered | wsExToolWin | wsExNoActive | wsExTopmost | wsExTransp)
 	hwnd := callPtr(procCreateWindowExW,
 		exStyle, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(utf16Ptr("kaxiom overlay"))),
@@ -129,8 +128,9 @@ func (p *winPlatform) run(s *Service) {
 		return
 	}
 
-	ov := &winOverlay{svc: s, win: p, hwnd: hwnd, clickThrough: true}
+	ov := &winOverlay{svc: s, win: p, hwnd: hwnd}
 	ov.text = newGDIText()
+	ov.anim = NewAnimState()
 	theOverlay = ov
 	p.mu.Lock()
 	p.ov = ov
@@ -155,9 +155,6 @@ func (p *winPlatform) run(s *Service) {
 		return
 	}
 	ov.syncEnabled()
-	if ov.gui.Open {
-		// never open by default
-	}
 
 	var m winMsg
 	for {
@@ -170,11 +167,8 @@ func (p *winPlatform) run(s *Service) {
 	}
 }
 
-// syncEnabled applies the service enabled flag to the window: shows/hides the
-// window and starts/stops the render timer. Right Shift is polled in the timer
-// handler with GetAsyncKeyState (RegisterHotKey fails when another application
-// already owns the key, e.g. Xbox Game Bar or an IME, and no WM_HOTKEY ever
-// arrives then).
+// syncEnabled applies the service enabled flag to the window: starts/stops
+// the 60 fps render timer and hides the window when disabled.
 func (ov *winOverlay) syncEnabled() {
 	on := ov.svc.enabled.Load()
 	if on {
@@ -182,46 +176,65 @@ func (ov *winOverlay) syncEnabled() {
 			callPtr(procSetTimer, ov.hwnd, timerID, 16, 0)
 			ov.timerOn = true
 		}
-		// Do not treat a key that is already held at enable time as a press.
-		ov.rshiftHeld = callPtr(procGetAsyncKeyState, vkRShift)&0x8000 != 0
-		callPtr(procShowWindow, ov.hwnd, swShowNoAct)
-		ov.win.logfLine("info", "overlay: enabled — press Right Shift to open ClickGUI")
+		ov.win.logfLine("info", "overlay: enabled — shown while Minecraft is the focused window")
 		ov.render()
 	} else {
 		if ov.timerOn {
 			callPtr(procKillTimer, ov.hwnd, timerID)
 			ov.timerOn = false
 		}
-		ov.gui.Open = false
-		ov.dragging = false
-		callPtr(procShowWindow, ov.hwnd, swHide)
+		ov.hide()
 		ov.win.logfLine("info", "overlay: disabled")
 	}
 }
 
-// pollHotkey checks the Right Shift key at ~60 Hz and toggles the ClickGUI on
-// the rising edge (key down).
-func (ov *winOverlay) pollHotkey() {
-	down := callPtr(procGetAsyncKeyState, vkRShift)&0x8000 != 0
-	if down && !ov.rshiftHeld {
-		ov.toggleGUI()
+func (ov *winOverlay) hide() {
+	if ov.shown {
+		callPtr(procShowWindow, ov.hwnd, swHide)
+		ov.shown = false
 	}
-	ov.rshiftHeld = down
 }
 
-// render computes one frame and pushes it to the layered window.
+// render computes one frame and pushes it to the layered window. The overlay
+// is only visible while the Minecraft window is in the foreground: when the
+// user switches to another application (Telegram, browser, …) the window is
+// hidden so it never covers anything except Minecraft.
 func (ov *winOverlay) render() {
-	world := ov.svc.world.Get()
-	list := ov.svc.mods.List()
-	x, y, w, h := ov.targetRect()
-	if w < 16 || h < 16 {
+	if !ov.svc.enabled.Load() {
 		return
+	}
+	x, y, w, h, focused := ov.targetRect()
+	if !focused {
+		if !ov.focusLogged {
+			ov.focusLogged = true
+			if ov.mcHwnd == 0 {
+				ov.win.logfLine("info", "overlay: Minecraft window not found — waiting for it to be in focus")
+			} else {
+				ov.win.logfLine("debug", "overlay: Minecraft is not the foreground window — hiding")
+			}
+		}
+		ov.hide()
+		return
+	}
+	if !ov.focusLogged {
+		ov.focusLogged = true
+		ov.win.logfLine("info", "overlay: Minecraft is focused — drawing")
+	}
+	if w < 16 || h < 16 {
+		ov.hide()
+		return
+	}
+	if !ov.shown {
+		callPtr(procShowWindow, ov.hwnd, swShowNoAct)
+		ov.shown = true
 	}
 	if !ov.ensureBuffer(int(w), int(h)) {
 		return
 	}
 	ov.renderer.Font = ov.text
-	ov.layout = Frame(ov.renderer, world, list, &ov.gui)
+	world := ov.svc.world.Get()
+	list := ov.svc.mods.List()
+	Frame(ov.renderer, world, list, ov.anim)
 	ov.pushFrame(x, y, int(w), int(h))
 }
 
@@ -311,79 +324,63 @@ func (ov *winOverlay) pushFrame(x, y int32, w, h int) {
 		swpNoMove|swpNoSize|swpNoActivate|swpNoOwnerZ)
 }
 
-// updateClickThrough toggles WS_EX_TRANSPARENT: while the ClickGUI is closed
-// the overlay lets every mouse event pass to the game, while it is open the
-// opaque GUI pixels catch clicks (fully transparent pixels still fall through
-// for WS_EX_LAYERED windows).
-func (ov *winOverlay) updateClickThrough(clickThrough bool) {
-	if ov.clickThrough == clickThrough {
-		return
-	}
-	ov.clickThrough = clickThrough
-	ex := callPtr(procGetWindowLongPtrW, ov.hwnd, gwlExStyle)
-	if clickThrough {
-		ex |= wsExTransp
-	} else {
-		ex &^= wsExTransp
-	}
-	callPtr(procSetWindowLongPtrW, ov.hwnd, gwlExStyle, ex)
-	callPtr(procSetWindowPos, ov.hwnd, hwndTopmost, 0, 0, 0, 0,
-		swpNoMove|swpNoSize|swpNoActivate|swpNoOwnerZ|swpFrameChg)
-}
-
-func (ov *winOverlay) toggleGUI() {
-	ov.gui.Open = !ov.gui.Open
-	ov.gui.MouseIn = false
-	ov.dragging = false
-	if !ov.gui.Open {
-		callPtr(procReleaseCapture)
-	}
-	ov.updateClickThrough(!ov.gui.Open)
-	if ov.gui.Open {
-		ov.win.logfLine("info", "overlay: ClickGUI opened")
-	} else {
-		ov.win.logfLine("info", "overlay: ClickGUI closed")
-	}
-	ov.render()
-}
-
-// targetRect returns the screen rectangle of the Minecraft client area, or of
-// the primary monitor when Minecraft is not found.
-func (ov *winOverlay) targetRect() (x, y, w, h int32) {
+// targetRect returns the screen rectangle of the Minecraft client area and
+// whether Minecraft is currently the foreground window. If Minecraft is not
+// running or not focused, focused is false and the overlay stays hidden.
+func (ov *winOverlay) targetRect() (x, y, w, h int32, focused bool) {
 	now := time.Now()
 	if ov.mcHwnd == 0 || now.Sub(ov.lastScan) > time.Second {
 		ov.lastScan = now
-		ov.mcHwnd = findMinecraftWindow()
+		ov.mcHwnd, ov.mcPID = findMinecraftWindow()
 	}
-	if ov.mcHwnd != 0 && callPtr(procIsWindow, ov.mcHwnd) != 0 {
-		var rc rect
-		if callPtr(procGetClientRect, ov.mcHwnd, uintptr(unsafe.Pointer(&rc))) != 0 {
-			pt := point{0, 0}
-			callPtr(procClientToScreen, ov.mcHwnd, uintptr(unsafe.Pointer(&pt)))
-			cw, ch := rc.Right-rc.Left, rc.Bottom-rc.Top
-			if cw >= 200 && ch >= 120 {
-				return pt.X, pt.Y, cw, ch
-			}
-		}
+	if ov.mcHwnd == 0 || ov.mcPID == 0 || callPtr(procIsWindow, ov.mcHwnd) == 0 {
+		return 0, 0, 0, 0, false
 	}
-	sw := int32(callPtr(procGetSystemMetrics, smCXScreen))
-	sh := int32(callPtr(procGetSystemMetrics, smCYScreen))
-	return 0, 0, sw, sh
+	// Only draw when the Minecraft process owns the foreground window.
+	fg := callPtr(procGetForegroundWindow)
+	if fg == 0 {
+		return 0, 0, 0, 0, false
+	}
+	var fgPID uint32
+	callPtr(procGetWindowThreadProcessID, fg, uintptr(unsafe.Pointer(&fgPID)))
+	if fgPID != ov.mcPID {
+		return 0, 0, 0, 0, false
+	}
+	var rc rect
+	if callPtr(procGetClientRect, ov.mcHwnd, uintptr(unsafe.Pointer(&rc))) == 0 {
+		return 0, 0, 0, 0, false
+	}
+	pt := point{0, 0}
+	callPtr(procClientToScreen, ov.mcHwnd, uintptr(unsafe.Pointer(&pt)))
+	cw, ch := rc.Right-rc.Left, rc.Bottom-rc.Top
+	if cw < 200 || ch < 120 {
+		return 0, 0, 0, 0, false
+	}
+	return pt.X, pt.Y, cw, ch, true
 }
 
 // scanState is used by the EnumWindows callback (overlay thread only).
-var scanBestHwnd uintptr
-var scanBestArea int64
+var (
+	scanBestHwnd uintptr
+	scanBestPID  uint32
+	scanBestArea int64
+)
 
-func findMinecraftWindow() uintptr {
+func findMinecraftWindow() (uintptr, uint32) {
 	scanBestHwnd = 0
+	scanBestPID = 0
 	scanBestArea = 0
 	callPtr(procEnumWindows, enumWindowsCallback, 0)
-	return scanBestHwnd
+	return scanBestHwnd, scanBestPID
 }
 
 func enumWindowsProc(hwnd uintptr, lparam uintptr) uintptr {
 	if callPtr(procIsWindowVisible, hwnd) == 0 {
+		return 1
+	}
+	var pid uint32
+	callPtr(procGetWindowThreadProcessID, hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == 0 {
 		return 1
 	}
 	matched := false
@@ -396,24 +393,20 @@ func enumWindowsProc(hwnd uintptr, lparam uintptr) uintptr {
 		}
 	}
 	if !matched {
-		var pid uint32
-		callPtr(procGetWindowThreadProcessID, hwnd, uintptr(unsafe.Pointer(&pid)))
-		if pid != 0 {
-			h, err := windows.OpenProcess(processQueryLimit, false, pid)
-			if err == nil {
-				var pbuf [512]uint16
-				sz := uint32(len(pbuf))
-				r := callPtr(procQueryFullProcessImageNameW, uintptr(h), 0, uintptr(unsafe.Pointer(&pbuf[0])), uintptr(unsafe.Pointer(&sz)))
-				_ = windows.CloseHandle(h)
-				if r != 0 && sz > 0 {
-					path := syscall.UTF16ToString(pbuf[:sz])
-					base := strings.ToLower(path)
-					if i := strings.LastIndexAny(base, `\/`); i >= 0 {
-						base = base[i+1:]
-					}
-					if base == "minecraft.windows.exe" {
-						matched = true
-					}
+		h, err := windows.OpenProcess(processQueryLimit, false, pid)
+		if err == nil {
+			var pbuf [512]uint16
+			sz := uint32(len(pbuf))
+			r := callPtr(procQueryFullProcessImageNameW, uintptr(h), 0, uintptr(unsafe.Pointer(&pbuf[0])), uintptr(unsafe.Pointer(&sz)))
+			_ = windows.CloseHandle(h)
+			if r != 0 && sz > 0 {
+				path := syscall.UTF16ToString(pbuf[:sz])
+				base := strings.ToLower(path)
+				if i := strings.LastIndexAny(base, `\/`); i >= 0 {
+					base = base[i+1:]
+				}
+				if base == "minecraft.windows.exe" {
+					matched = true
 				}
 			}
 		}
@@ -433,6 +426,7 @@ func enumWindowsProc(hwnd uintptr, lparam uintptr) uintptr {
 	if area := w * h; area > scanBestArea {
 		scanBestArea = area
 		scanBestHwnd = hwnd
+		scanBestPID = pid
 	}
 	return 1
 }
@@ -452,70 +446,13 @@ func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmTimer:
 		if ov.timerOn {
-			ov.pollHotkey()
 			ov.render()
 		}
 		return 0
-	case wmHotkey:
-		if wparam == hotkeyID {
-			ov.pollHotkey()
-		}
-		return 0
-	case wmMouseActivate:
-		return maNoActivate
 	case wmEraseBkgnd:
 		return 1
-	case wmMouseMove:
-		if ov.gui.Open {
-			mx, my := signedX(lparam), signedY(lparam)
-			ov.gui.MouseX, ov.gui.MouseY, ov.gui.MouseIn = float32(mx), float32(my), true
-			if ov.dragging {
-				ApplyHit(ov.svc.mods, &ov.gui, &ov.dragHit, float32(mx))
-			}
-		}
-		return 0
-	case wmLButtonDown:
-		if ov.gui.Open {
-			mx, my := signedX(lparam), signedY(lparam)
-			ov.gui.MouseX, ov.gui.MouseY, ov.gui.MouseIn = float32(mx), float32(my), true
-			if hit := ov.layout.HitAt(float32(mx), float32(my)); hit != nil {
-				if hit.Kind == HitSettingSlider {
-					ov.dragging = true
-					ov.dragHit = *hit
-					callPtr(procSetCapture, hwnd)
-					ApplyHit(ov.svc.mods, &ov.gui, &ov.dragHit, float32(mx))
-				} else {
-					ApplyHit(ov.svc.mods, &ov.gui, hit, float32(mx))
-				}
-				ov.render()
-			}
-		}
-		return 0
-	case wmLButtonUp:
-		if ov.dragging {
-			ov.dragging = false
-			callPtr(procReleaseCapture)
-		}
-		return 0
-	case wmRButtonDown:
-		if ov.gui.Open {
-			mx, my := signedX(lparam), signedY(lparam)
-			if hit := ov.layout.HitAt(float32(mx), float32(my)); hit != nil && hit.Kind == HitModuleExpand {
-				_, _ = ov.svc.mods.Toggle(hit.Module)
-				ov.render()
-			}
-		}
-		return 0
-	case wmMouseWheel:
-		if ov.gui.Open {
-			delta := int32(int16((wparam >> 16) & 0xffff))
-			pt := point{X: signedX(lparam), Y: signedY(lparam)}
-			callPtr(procScreenToClient, hwnd, uintptr(unsafe.Pointer(&pt)))
-			ov.gui.MouseX, ov.gui.MouseY, ov.gui.MouseIn = float32(pt.X), float32(pt.Y), true
-			ScrollGUI(&ov.gui, -float32(delta)/120*48)
-			ov.render()
-		}
-		return 0
+	case wmMouseActivate:
+		return maNoActivate
 	case wmClose:
 		callPtr(procDestroyWindow, hwnd)
 		return 0

@@ -166,6 +166,7 @@ var (
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procUpdateLayeredWindow           = user32.NewProc("UpdateLayeredWindow")
 	procGetAsyncKeyState              = user32.NewProc("GetAsyncKeyState")
+	procGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
 	procEnumWindows                   = user32.NewProc("EnumWindows")
 	procGetWindowThreadProcessID      = user32.NewProc("GetWindowThreadProcessId")
 	procMonitorFromWindow             = user32.NewProc("MonitorFromWindow")

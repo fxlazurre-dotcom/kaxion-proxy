@@ -65,7 +65,7 @@ func (h *Handler) runCommand(env modules.Env, cmd string, args []string) {
 		replyChat(env, "§f.settime [ticks] §7— set & enable SetTime, e.g. §f.settime 13000")
 		replyChat(env, "§f.speed [value|on|off] §7— toggle Speed or set its speed (0.05–1.0)")
 		replyChat(env, "§f.openconfig §7— open the interactive config: pick a module, tap to change")
-		replyChat(env, "§f.test-clickgui [on|off] §7— enable / disable the Windows overlay (ESP, name tags, HUD, RShift ClickGUI)")
+		replyChat(env, "§f.test-clickgui [on|off] §7— enable / disable the Windows overlay (ESP, HUD); shown only while Minecraft is focused")
 
 	case "modules", "mods", "list":
 		list := mm.List()
@@ -110,7 +110,7 @@ func (h *Handler) runCommand(env modules.Env, cmd string, args []string) {
 		}
 		on = h.SetOverlay(on)
 		if on {
-			replyChat(env, "§aOverlay §7enabled — press §fRight Shift §7in game to open ClickGUI")
+			replyChat(env, "§aOverlay §7enabled — ESP / HUD draw while Minecraft is focused; use §f.openconfig §7for the GUI")
 		} else {
 			replyChat(env, "§cOverlay §7disabled")
 		}

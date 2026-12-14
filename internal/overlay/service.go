@@ -9,8 +9,10 @@ import (
 
 // Service owns the platform overlay window and its render thread. It is
 // disabled by default; SetEnabled(true) (the "/test-clickgui on" command)
-// shows the overlay and registers the Right Shift hotkey that toggles the
-// ClickGUI. Only Windows builds actually create a window.
+// enables the passive overlay (ESP / HUD), which is shown only while the
+// Minecraft window is in the foreground. The interactive GUI is the in-game
+// ".openconfig" form; the overlay has no ClickGUI. Only Windows builds create a
+// window.
 type Service struct {
 	mods  *modules.Manager
 	world *Store

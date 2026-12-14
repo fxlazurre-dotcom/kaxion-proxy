@@ -27,7 +27,7 @@ const helpText = `Commands
   /mtu <n>                  RakNet MTU cap for the upstream leg (default 1400, 0 = no cap)
   /attempts <n>             upstream dial attempts with fresh DNS each (default 3, 1..10)
   /use <module>             toggle a module, e.g. /use PacketLogger
-  /test-clickgui [on|off]   Windows overlay (ESP, name tags, HUD; Right Shift opens ClickGUI)
+  /test-clickgui [on|off]   Windows overlay (ESP, HUD); shown only while Minecraft is focused
   /say <text>               send a chat message through the relay
   /clear                    clear this transcript
   /quit                     exit kaxiom
@@ -188,9 +188,9 @@ func (m *Model) setOverlay(on, announce bool) bool {
 	_ = m.cfg.Save()
 	m.ovl.SetEnabled(on)
 	if on {
-		m.emit(event{kind: "log", level: "info", text: "overlay enabled — press Right Shift in Minecraft to open ClickGUI"})
+		m.emit(event{kind: "log", level: "info", text: "overlay enabled — shown while Minecraft is the foreground window"})
 		if announce {
-			m.chatAdd("kx", "Overlay enabled. Press Right Shift in Minecraft to open the ClickGUI; ESP / NameTags / HUD are drawn when those modules are enabled.")
+			m.chatAdd("kx", "Overlay enabled. It is drawn only while Minecraft is focused; enable ESP / Watermark / ArrayList / Coordinates. In-game GUI: .openconfig.")
 		}
 	} else {
 		m.emit(event{kind: "log", level: "info", text: "overlay disabled"})
