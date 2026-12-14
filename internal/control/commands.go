@@ -31,6 +31,28 @@ func (h *Handler) tryCommand(env modules.Env, t *packet.Text) bool {
 	return true
 }
 
+// tryCommandRequest intercepts Minecraft slash commands ("/test-clickgui on")
+// sent as CommandRequest. The Bedrock client does not parse the command line
+// itself and sends unknown slash commands to the server, so without this hook
+// "/test-clickgui on" typed in the game chat would never reach kaxiom. Only
+// overlay commands are consumed; every other command is forwarded untouched.
+func (h *Handler) tryCommandRequest(env modules.Env, p *packet.CommandRequest) bool {
+	line := strings.TrimSpace(p.CommandLine)
+	line = strings.TrimSpace(strings.TrimPrefix(line, "/"))
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(fields[0])
+	switch cmd {
+	case "test-clickgui", "clickgui", "overlay":
+		h.debugf(env, "[%s] command /%s %s", env.PlayerName(), cmd, strings.Join(fields[1:], " "))
+		h.runCommand(env, "test-clickgui", fields[1:])
+		return true
+	}
+	return false
+}
+
 func (h *Handler) runCommand(env modules.Env, cmd string, args []string) {
 	mm := h.Modules
 	switch cmd {

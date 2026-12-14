@@ -84,11 +84,12 @@ type winOverlay struct {
 	gui      GUIState
 	layout   *GUILayout
 
-	hotkey       bool
 	timerOn      bool
+	rshiftHeld   bool // previous polled state of Right Shift
 	clickThrough bool
 	dragging     bool
 	dragHit      Hit
+	frameLogged  bool
 
 	// Minecraft window tracking.
 	mcHwnd   uintptr
@@ -139,9 +140,6 @@ func (p *winPlatform) run(s *Service) {
 		if ov.timerOn {
 			callPtr(procKillTimer, hwnd, timerID)
 		}
-		if ov.hotkey {
-			callPtr(procUnregisterHotKey, hwnd, hotkeyID)
-		}
 		ov.releaseBuffer()
 		if ov.text != nil {
 			ov.text.close()
@@ -173,29 +171,23 @@ func (p *winPlatform) run(s *Service) {
 }
 
 // syncEnabled applies the service enabled flag to the window: shows/hides the
-// window, registers/unregisters the Right Shift hotkey and starts/stops the
-// render timer.
+// window and starts/stops the render timer. Right Shift is polled in the timer
+// handler with GetAsyncKeyState (RegisterHotKey fails when another application
+// already owns the key, e.g. Xbox Game Bar or an IME, and no WM_HOTKEY ever
+// arrives then).
 func (ov *winOverlay) syncEnabled() {
 	on := ov.svc.enabled.Load()
 	if on {
-		if !ov.hotkey {
-			r := callPtr(procRegisterHotKey, ov.hwnd, hotkeyID, modNoRepeat, vkRShift)
-			ov.hotkey = r != 0
-			if !ov.hotkey {
-				ov.win.logfLine("warn", "overlay: could not register Right Shift hotkey")
-			}
-		}
 		if !ov.timerOn {
 			callPtr(procSetTimer, ov.hwnd, timerID, 16, 0)
 			ov.timerOn = true
 		}
+		// Do not treat a key that is already held at enable time as a press.
+		ov.rshiftHeld = callPtr(procGetAsyncKeyState, vkRShift)&0x8000 != 0
 		callPtr(procShowWindow, ov.hwnd, swShowNoAct)
+		ov.win.logfLine("info", "overlay: enabled — press Right Shift to open ClickGUI")
 		ov.render()
 	} else {
-		if ov.hotkey {
-			callPtr(procUnregisterHotKey, ov.hwnd, hotkeyID)
-			ov.hotkey = false
-		}
 		if ov.timerOn {
 			callPtr(procKillTimer, ov.hwnd, timerID)
 			ov.timerOn = false
@@ -203,7 +195,18 @@ func (ov *winOverlay) syncEnabled() {
 		ov.gui.Open = false
 		ov.dragging = false
 		callPtr(procShowWindow, ov.hwnd, swHide)
+		ov.win.logfLine("info", "overlay: disabled")
 	}
+}
+
+// pollHotkey checks the Right Shift key at ~60 Hz and toggles the ClickGUI on
+// the rising edge (key down).
+func (ov *winOverlay) pollHotkey() {
+	down := callPtr(procGetAsyncKeyState, vkRShift)&0x8000 != 0
+	if down && !ov.rshiftHeld {
+		ov.toggleGUI()
+	}
+	ov.rshiftHeld = down
 }
 
 // render computes one frame and pushes it to the layered window.
@@ -288,10 +291,21 @@ func (ov *winOverlay) pushFrame(x, y int32, w, h int) {
 	sz := textSize{CX: int32(w), CY: int32(h)}
 	src := point{0, 0}
 	blend := blendFunction{BlendOp: acSrcOver, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: acSrcAlpha}
-	callPtr(procUpdateLayeredWindow, ov.hwnd, 0,
+	ok := callPtr(procUpdateLayeredWindow, ov.hwnd, 0,
 		uintptr(unsafe.Pointer(&dst)), uintptr(unsafe.Pointer(&sz)),
 		ov.memDC, uintptr(unsafe.Pointer(&src)), 0,
 		uintptr(unsafe.Pointer(&blend)), ulwAlpha)
+	if ok == 0 && !ov.frameLogged {
+		ov.frameLogged = true
+		_, _, err := procUpdateLayeredWindow.Call(ov.hwnd, 0,
+			uintptr(unsafe.Pointer(&dst)), uintptr(unsafe.Pointer(&sz)),
+			ov.memDC, uintptr(unsafe.Pointer(&src)), 0,
+			uintptr(unsafe.Pointer(&blend)), ulwAlpha)
+		ov.win.logfLine("warn", "overlay: UpdateLayeredWindow failed (%v), window %dx%d at %d,%d", err, w, h, x, y)
+	} else if ok != 0 && !ov.frameLogged {
+		ov.frameLogged = true
+		ov.win.logfLine("debug", "overlay: first frame %dx%d at %d,%d (Minecraft window %v)", w, h, x, y, ov.mcHwnd != 0)
+	}
 	// Keep the overlay topmost above the Minecraft window.
 	callPtr(procSetWindowPos, ov.hwnd, hwndTopmost, 0, 0, 0, 0,
 		swpNoMove|swpNoSize|swpNoActivate|swpNoOwnerZ)
@@ -325,6 +339,11 @@ func (ov *winOverlay) toggleGUI() {
 		callPtr(procReleaseCapture)
 	}
 	ov.updateClickThrough(!ov.gui.Open)
+	if ov.gui.Open {
+		ov.win.logfLine("info", "overlay: ClickGUI opened")
+	} else {
+		ov.win.logfLine("info", "overlay: ClickGUI closed")
+	}
 	ov.render()
 }
 
@@ -433,12 +452,13 @@ func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmTimer:
 		if ov.timerOn {
+			ov.pollHotkey()
 			ov.render()
 		}
 		return 0
 	case wmHotkey:
 		if wparam == hotkeyID {
-			ov.toggleGUI()
+			ov.pollHotkey()
 		}
 		return 0
 	case wmMouseActivate:

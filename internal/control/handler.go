@@ -100,6 +100,8 @@ func (h *Handler) Handle(env modules.Env, pk packet.Packet) bool {
 	switch p := pk.(type) {
 	case *packet.Text:
 		return h.tryCommand(env, p)
+	case *packet.CommandRequest:
+		return h.tryCommandRequest(env, p)
 	case *packet.ModalFormResponse:
 		return h.tryFormResponse(env, p)
 	}

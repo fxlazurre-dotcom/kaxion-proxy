@@ -3,6 +3,8 @@ package control
 import (
 	"strings"
 	"testing"
+
+	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
 func TestChatCommandTestClickGUI(t *testing.T) {
@@ -35,6 +37,23 @@ func TestChatCommandTestClickGUI(t *testing.T) {
 	if !on || !strings.Contains(env.lastText(), "Usage") {
 		t.Errorf("invalid arg: state=%v reply=%q", on, env.lastText())
 	}
+	// Slash commands arrive as CommandRequest: /test-clickgui on enables the
+	// overlay and is consumed; other server commands pass through untouched.
+	on = false
+	env.toClient = nil
+	if !h.Handle(env, &packet.CommandRequest{CommandLine: "/test-clickgui on"}) {
+		t.Fatal("/test-clickgui must be consumed as a CommandRequest")
+	}
+	if !on || !strings.Contains(env.lastText(), "enabled") {
+		t.Errorf("slash command on: state=%v reply=%q", on, env.lastText())
+	}
+	if !h.Handle(env, &packet.CommandRequest{CommandLine: "overlay off"}) || on {
+		t.Errorf("slash alias off: state=%v", on)
+	}
+	if h.Handle(env, &packet.CommandRequest{CommandLine: "/gamemode creative"}) {
+		t.Error("server commands must not be consumed")
+	}
+
 	// Help mentions the command.
 	env.toClient = nil
 	h.Handle(env, chatText(".help"))
