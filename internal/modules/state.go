@@ -174,6 +174,39 @@ func (t *EntityTracker) ObserveClientbound(pk packet.Packet, localRuntimeID uint
 			e.lastSeen = time.Now()
 		}
 		t.mu.Unlock()
+	case *packet.MoveActorAbsolute:
+		// Current protocol versions move other players and entities with
+		// MoveActorAbsolute rather than MovePlayer.
+		if p.EntityRuntimeID == localRuntimeID || p.EntityRuntimeID == 0 {
+			return
+		}
+		t.mu.Lock()
+		if e, ok := t.entities[p.EntityRuntimeID]; ok {
+			e.Pos = p.Position
+			e.lastSeen = time.Now()
+		}
+		t.mu.Unlock()
+	case *packet.MoveActorDelta:
+		// MoveActorDelta carries only the position components that changed.
+		if p.EntityRuntimeID == localRuntimeID || p.EntityRuntimeID == 0 {
+			return
+		}
+		t.mu.Lock()
+		if e, ok := t.entities[p.EntityRuntimeID]; ok {
+			pos := e.Pos
+			if v, has := p.PositionX.Value(); has {
+				pos[0] = v
+			}
+			if v, has := p.PositionY.Value(); has {
+				pos[1] = v
+			}
+			if v, has := p.PositionZ.Value(); has {
+				pos[2] = v
+			}
+			e.Pos = pos
+			e.lastSeen = time.Now()
+		}
+		t.mu.Unlock()
 	case *packet.RemoveActor:
 		t.mu.Lock()
 		delete(t.entities, uint64(p.EntityUniqueID))

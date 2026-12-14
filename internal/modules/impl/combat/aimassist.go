@@ -96,14 +96,16 @@ func (*AimAssist) Settings() []modules.Setting {
 }
 
 const (
-	aimDragGround       = 0.546
-	aimDragAir          = 0.91
-	aimGravity          = 0.08
-	aimDragY            = 0.98
-	aimMaxPredictLength = 1.5  // max predicted distance per tick, blocks
-	aimMinAngleChange   = 0.05 // degrees; smaller changes do not send a teleport
-	aimCacheBonus       = 2.0  // degrees; hysteresis that keeps the current target
-	aimMaxPitch         = 89.9
+	aimDragGround         = 0.546
+	aimDragAir            = 0.91
+	aimGravity            = 0.08
+	aimDragY              = 0.98
+	aimMaxPredictLength   = 1.5  // max predicted distance per tick, blocks
+	aimMaxDeltaHorizontal = 0.7  // larger horizontal deltas (knockback) are not predicted
+	aimMaxDeltaVertical   = 1.0  // larger vertical deltas are not predicted
+	aimMinAngleChange     = 0.05 // degrees; smaller changes do not send a teleport
+	aimCacheBonus         = 2.0  // degrees; hysteresis that keeps the current target
+	aimMaxPitch           = 89.9
 )
 
 // wrap180 wraps an angle in degrees into [-180, 180).
@@ -218,6 +220,13 @@ func (a *AimAssist) Handle(env modules.Env, dir modules.Direction, pk packet.Pac
 	}
 	// Horizontal collision or swimming/flying: skip this tick.
 	if auth.InputData.Load(packet.InputFlagHorizontalCollision) || isBadAimState(auth.InputData) {
+		a.remember(auth, onGround)
+		return nil, modules.Pass
+	}
+	// Very large deltas (knockback, explosions, server-side pushes) are not
+	// predicted: let the client handle such a tick on its own instead of
+	// fighting it with a teleport.
+	if math.Hypot(float64(auth.Delta.X()), float64(auth.Delta.Z())) > aimMaxDeltaHorizontal || absF(auth.Delta.Y()) > aimMaxDeltaVertical {
 		a.remember(auth, onGround)
 		return nil, modules.Pass
 	}
@@ -346,8 +355,11 @@ func (a *AimAssist) Handle(env modules.Env, dir modules.Direction, pk packet.Pac
 
 	a.logTicks++
 	if a.logTicks <= 2 || a.logTicks%40 == 0 {
-		env.Logf("debug", "aimassist: target=%s dist=%.2f yaw %.1f→%.1f pitch %.1f→%.1f (tick %d)",
-			chosen.entity.Username, math.Sqrt(float64(aim.distSq)), auth.Yaw, yaw, auth.Pitch, pitch, auth.Tick)
+		env.Logf("debug", "aimassist: target=%s dist=%.2f me=(%.2f,%.2f,%.2f) target=(%.2f,%.2f,%.2f) yaw %.1f→%.1f pitch %.1f→%.1f (tick %d)",
+			chosen.entity.Username, math.Sqrt(float64(aim.distSq)),
+			auth.Position[0], auth.Position[1], auth.Position[2],
+			chosen.entity.Pos[0], chosen.entity.Pos[1], chosen.entity.Pos[2],
+			auth.Yaw, yaw, auth.Pitch, pitch, auth.Tick)
 	}
 	return nil, modules.Pass
 }

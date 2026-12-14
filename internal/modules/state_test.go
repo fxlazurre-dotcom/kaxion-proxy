@@ -192,3 +192,45 @@ func TestEntityTracker(t *testing.T) {
 		t.Error("empty tracker should have no target")
 	}
 }
+
+// TestEntityTrackerMoveActor covers the packets that actually move other
+// players in the current protocol: MoveActorAbsolute (full position) and
+// MoveActorDelta (only the changed position components).
+func TestEntityTrackerMoveActor(t *testing.T) {
+	tr := NewEntityTracker()
+	tr.ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 200, Position: mgl32.Vec3{0, 64, 5}}, 100)
+	// MoveActorAbsolute moves the tracked player.
+	tr.ObserveClientbound(&packet.MoveActorAbsolute{EntityRuntimeID: 200, Position: mgl32.Vec3{4, 65, 9}}, 100)
+	players := tr.Players()
+	if len(players) != 1 || players[0].Pos != (mgl32.Vec3{4, 65, 9}) {
+		t.Fatalf("MoveActorAbsolute did not update the tracked player: %+v", players)
+	}
+	// MoveActorDelta only applies the components that are present.
+	delta := &packet.MoveActorDelta{
+		EntityRuntimeID: 200,
+		PositionX:       protocol.Option(float32(1.5)),
+		PositionZ:       protocol.Option(float32(2.5)),
+	}
+	tr.ObserveClientbound(delta, 100)
+	if got := tr.Players()[0].Pos; got != (mgl32.Vec3{1.5, 65, 2.5}) {
+		t.Errorf("MoveActorDelta position = %v, want (1.5, 65, 2.5)", got)
+	}
+	// An empty MoveActorDelta keeps the position.
+	tr.ObserveClientbound(&packet.MoveActorDelta{EntityRuntimeID: 200}, 100)
+	if got := tr.Players()[0].Pos; got != (mgl32.Vec3{1.5, 65, 2.5}) {
+		t.Errorf("empty MoveActorDelta changed position: %v", got)
+	}
+	// Packets for the local player or unknown entities are ignored.
+	tr.ObserveClientbound(&packet.MoveActorAbsolute{EntityRuntimeID: 100, Position: mgl32.Vec3{9, 9, 9}}, 100)
+	tr.ObserveClientbound(&packet.MoveActorAbsolute{EntityRuntimeID: 999, Position: mgl32.Vec3{9, 9, 9}}, 100)
+	tr.ObserveClientbound(&packet.MoveActorDelta{EntityRuntimeID: 100, PositionX: protocol.Option(float32(9))}, 100)
+	tr.ObserveClientbound(&packet.MoveActorDelta{EntityRuntimeID: 999, PositionX: protocol.Option(float32(9))}, 100)
+	if got := tr.Players()[0].Pos; got != (mgl32.Vec3{1.5, 65, 2.5}) {
+		t.Errorf("unrelated MoveActor packets changed the tracked player: %v", got)
+	}
+	// A full MovePlayer still works as well.
+	tr.ObserveClientbound(&packet.MovePlayer{EntityRuntimeID: 200, Position: mgl32.Vec3{0, 64, 3}}, 100)
+	if got := tr.Players()[0].Pos; got != (mgl32.Vec3{0, 64, 3}) {
+		t.Errorf("MovePlayer position = %v, want (0, 64, 3)", got)
+	}
+}

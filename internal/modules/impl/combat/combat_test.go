@@ -297,6 +297,14 @@ func TestAimAssistGuards(t *testing.T) {
 	if pkts := env.ClientPackets(); len(pkts) != 0 {
 		t.Errorf("oversized predicted step must not aim, got %d packets", len(pkts))
 	}
+	// Knockback-sized deltas are not predicted either (horizontal > 0.7, vertical > 1.0).
+	for i, delta := range []mgl32.Vec3{{0.9, 0, 0}, {0, 0, -0.8}, {0, 1.5, 0}} {
+		env.ClearPackets()
+		m.Process(env, modules.Serverbound, aimInput(uint64(52+i), mgl32.Vec3{0, 64, 0}, 30, 0, delta))
+		if pkts := env.ClientPackets(); len(pkts) != 0 {
+			t.Errorf("knockback delta %v must not be aimed at, got %d packets", delta, len(pkts))
+		}
+	}
 	// No target in range: nothing sent, packet passes through.
 	env.Entities().Clear()
 	env.ClearPackets()
