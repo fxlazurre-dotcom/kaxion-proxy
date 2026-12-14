@@ -332,6 +332,120 @@ func TestAirJump(t *testing.T) {
 	}
 }
 
+// TestAirJumpBoostDoesNotCompound reproduces the runaway-speed report: chained
+// air-jumps (release + press again while still airborne) and the held phase
+// must stay at base × multiplier instead of multiplying the already boosted
+// speed over and over.
+func TestAirJumpBoostDoesNotCompound(t *testing.T) {
+	m, env := setup(t, "AirJump")
+	if _, err := m.SetValue("AirJump", "speed_multiplier", 1.35); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetValue("AirJump", "max_base_speed", 0.25); err != nil {
+		t.Fatal(err)
+	}
+	env.ObserveTick(10, mgl32.Vec3{0, 70.5, 0}, 0, 0) // in the air
+
+	// The client currently moves at 0.2 blocks/tick horizontally.
+	setClientMotion := func(z float32) {
+		env.Local().ObserveClientbound(&packet.SetActorMotion{EntityRuntimeID: 100, Velocity: mgl32.Vec3{0, 0, z}}, 100)
+	}
+	airJump := func(tick uint64, deltaZ float32) *packet.PlayerAuthInput {
+		return &packet.PlayerAuthInput{
+			Tick:               tick,
+			Yaw:                0,
+			Position:           mgl32.Vec3{0, 70.5, 0},
+			AnalogueMoveVector: mgl32.Vec2{0, 1},
+			Delta:              mgl32.Vec3{0, 0.2, deltaZ},
+			InputData:          moduletest.Flags(false, packet.InputFlagJumping),
+		}
+	}
+	release := func(tick uint64, deltaZ float32) *packet.PlayerAuthInput {
+		return &packet.PlayerAuthInput{
+			Tick:               tick,
+			Yaw:                0,
+			Position:           mgl32.Vec3{0, 70.5, 0},
+			AnalogueMoveVector: mgl32.Vec2{0, 1},
+			Delta:              mgl32.Vec3{0, 0.2, deltaZ},
+		}
+	}
+
+	// First jump from a natural speed of 0.2: boosted to 0.2 × 1.35 = 0.27.
+	setClientMotion(0.2)
+	env.ClearPackets()
+	m.Process(env, modules.Serverbound, airJump(11, 0.2))
+	_, _, z := motionFrom(t, env)
+	if !approx(z, 0.27) {
+		t.Fatalf("first boost: z = %v, want 0.27 (0.2 × 1.35)", z)
+	}
+
+	// Release and jump again without landing: the client now moves at the
+	// boosted 0.27 (the injected motion), but the base must stay 0.2, so the
+	// speed is 0.27 again — not 0.27 × 1.35 = 0.3645.
+	for i := 1; i <= 5; i++ {
+		tick := uint64(11 + i*2)
+		m.Process(env, modules.Serverbound, release(tick-1, 0.27))
+		env.ClearPackets()
+		m.Process(env, modules.Serverbound, airJump(tick, 0.27))
+		_, _, z = motionFrom(t, env)
+		if !approx(z, 0.27) {
+			t.Fatalf("chain jump %d: z = %v, want 0.27 (no compounding)", i, z)
+		}
+	}
+
+	// Held phase: even when the client's reported delta is larger than the
+	// injected motion (client physics acceleration), the held speed is capped
+	// at the boosted speed and does not ratchet up.
+	env.ClearPackets()
+	held := airJump(30, 0.6)
+	m.Process(env, modules.Serverbound, held)
+	_, _, z = motionFrom(t, env)
+	if !approx(z, 0.27) {
+		t.Fatalf("held tick with delta 0.6: z = %v, want capped 0.27", z)
+	}
+	env.ClearPackets()
+	m.Process(env, modules.Serverbound, airJump(31, 0.9))
+	_, _, z = motionFrom(t, env)
+	if !approx(z, 0.27) {
+		t.Fatalf("next held tick: z = %v, want 0.27", z)
+	}
+
+	// On the ground the base is the natural speed again (up to Max Base Speed):
+	// 0.25 × 1.35 = 0.3375. A larger natural speed (e.g. from another module) is
+	// still capped at Max Base Speed.
+	m.Process(env, modules.Serverbound, release(40, 0))
+	setClientMotion(0.25)
+	env.ClearPackets()
+	ground := &packet.PlayerAuthInput{
+		Tick:               41,
+		Yaw:                0,
+		Position:           mgl32.Vec3{0, 70, 0},
+		AnalogueMoveVector: mgl32.Vec2{0, 1},
+		Delta:              mgl32.Vec3{0, -0.08, 0.25},
+		InputData:          moduletest.Flags(true, packet.InputFlagJumping),
+	}
+	m.Process(env, modules.Serverbound, ground)
+	_, y, z := motionFrom(t, env)
+	if !approx(y, 0.42) || !approx(z, 0.3375) {
+		t.Fatalf("ground jump: motion = (y %v, z %v), want (0.42, 0.3375)", y, z)
+	}
+
+	m.Process(env, modules.Serverbound, release(42, 0))
+	setClientMotion(0.8) // much faster than Max Base Speed
+	env.ClearPackets()
+	ground.Tick = 43
+	ground.Delta = mgl32.Vec3{0, -0.08, 0.8}
+	m.Process(env, modules.Serverbound, ground)
+	if _, _, z = motionFrom(t, env); !approx(z, 0.3375) {
+		t.Errorf("base 0.8 should be capped at 0.25 → z 0.3375, got %v", z)
+	}
+
+	// The debug log reports the numbers.
+	if logs := strings.Join(env.Logs(), "\n"); !strings.Contains(logs, "airjump: local=") || !strings.Contains(logs, "held=") {
+		t.Errorf("expected airjump debug logs, got %v", env.Logs())
+	}
+}
+
 // --- ClickTP -----------------------------------------------------------------
 
 func TestClickTP(t *testing.T) {

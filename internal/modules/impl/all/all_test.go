@@ -76,6 +76,7 @@ func TestRegisterAll(t *testing.T) {
 		{"Velocity", "vertical", 0.0},
 		{"Velocity", "threshold", 0.1},
 		{"AirJump", "speed_multiplier", 1.0},
+		{"AirJump", "max_base_speed", 0.25},
 		{"AimAssist", "mode", "Silent"},
 		{"AimAssist", "range", 12.0},
 		{"AimAssist", "target_single", false},
