@@ -42,7 +42,20 @@ func (s *PlayerState) ObserveServerbound(pk packet.Packet) {
 		s.mu.Lock()
 		s.pos = p.Position
 		s.hasPos = true
-		s.pitch, s.yaw, s.headYaw = p.Pitch, p.Yaw, p.HeadYaw
+		// CameraOrientation is the authoritative camera forward vector. On
+		// Bedrock the Pitch/Yaw fields can be the body rotation (which lags
+		// behind the camera / differs from the actual view), so prefer the
+		// camera vector whenever it is present and non-zero; fall back to the
+		// rotation fields otherwise.
+		cam := p.CameraOrientation
+		if finiteVec3(cam) && cam.LenSqr() > 1e-8 {
+			horiz := float32(math.Sqrt(float64(cam.X()*cam.X() + cam.Z()*cam.Z())))
+			yaw := float32(math.Atan2(float64(-cam.X()), float64(cam.Z())) * 180 / math.Pi)
+			pitch := float32(-math.Atan2(float64(cam.Y()), float64(horiz)) * 180 / math.Pi)
+			s.pitch, s.yaw, s.headYaw = pitch, yaw, yaw
+		} else {
+			s.pitch, s.yaw, s.headYaw = p.Pitch, p.Yaw, p.HeadYaw
+		}
 		s.delta = p.Delta
 		s.tick = p.Tick
 		s.seq++
@@ -64,6 +77,16 @@ func (s *PlayerState) ObserveServerbound(pk packet.Packet) {
 		s.seq++
 		s.mu.Unlock()
 	}
+}
+
+func finiteVec3(v mgl32.Vec3) bool {
+	for i := 0; i < 3; i++ {
+		f := float64(v[i])
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // ObserveClientbound updates the state from a packet sent to the Minecraft

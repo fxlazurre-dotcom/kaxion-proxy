@@ -248,7 +248,23 @@ func (ov *winOverlay) render() {
 	}
 	state := fmt.Sprintf("enabled=true focused=%v shown=%v mcHwnd=%#x mcPID=%d fgPID=%d rect=%dx%d@%d,%d hasLocal=%v entities=%d modules=[%s]",
 		focused, ov.shown, ov.mcHwnd, ov.mcPID, fgPID, w, h, x, y, world.HasLocal, len(world.Players), strings.Join(enabled, ","))
-	key := fmt.Sprintf("%v|%d|%d|%v|%d|%s", focused, ov.mcHwnd, ov.mcPID, world.HasLocal, len(world.Players), strings.Join(enabled, ","))
+	if world.HasLocal {
+		n := 0
+		detail := ""
+		for _, p := range world.Players {
+			if p.Username == "" {
+				continue
+			}
+			detail += fmt.Sprintf(" %s(%.1f,%.1f,%.1f,seq=%d)", p.Username, p.Pos[0], p.Pos[1], p.Pos[2], p.UpdateSeq)
+			n++
+			if n >= 4 {
+				break
+			}
+		}
+		state += fmt.Sprintf(" cam=(%.2f,%.2f,%.2f) yaw=%.1f pitch=%.1f eyeOff=%.2f%s",
+			world.Pos[0], world.Pos[1], world.Pos[2], world.Yaw, world.Pitch, world.EyeOffset, detail)
+	}
+	key := fmt.Sprintf("%v|%d|%d|%v|%s", focused, ov.mcHwnd, ov.mcPID, world.HasLocal, strings.Join(enabled, ","))
 	now := time.Now()
 	if key != ov.diagKey || now.Sub(ov.diagLast) > 2*time.Second {
 		ov.diagKey = key

@@ -234,3 +234,37 @@ func TestEntityTrackerMoveActor(t *testing.T) {
 		t.Errorf("MovePlayer position = %v, want (0, 64, 3)", got)
 	}
 }
+
+func TestPlayerStatePrefersCameraOrientation(t *testing.T) {
+	s := NewPlayerState()
+	// Camera pointing east (+X): yaw = -90, pitch = 0. The rotation fields
+	// carry a different (body) yaw and must be ignored when the camera vector
+	// is present.
+	s.ObserveServerbound(&packet.PlayerAuthInput{
+		Position: mgl32.Vec3{1, 2, 3},
+		Yaw:      170, Pitch: 12, HeadYaw: 160,
+		CameraOrientation: mgl32.Vec3{1, 0, 0},
+	})
+	pitch, yaw, _ := s.Rotation()
+	if !approx(yaw, -90) || !approx(pitch, 0) {
+		t.Fatalf("camera orientation (1,0,0) → yaw %.2f pitch %.2f, want -90/0", yaw, pitch)
+	}
+	// Looking down 45° toward +Z: pitch = 45 (positive = down).
+	s.ObserveServerbound(&packet.PlayerAuthInput{
+		Position:          mgl32.Vec3{1, 2, 3},
+		CameraOrientation: mgl32.Vec3{0, -0.70710678, 0.70710678},
+	})
+	pitch, yaw, _ = s.Rotation()
+	if !approx(yaw, 0) || !approx(pitch, 45) {
+		t.Fatalf("camera orientation down 45° → yaw %.2f pitch %.2f, want 0/45", yaw, pitch)
+	}
+	// Missing (zero) camera vector falls back to the rotation fields.
+	s.ObserveServerbound(&packet.PlayerAuthInput{
+		Position: mgl32.Vec3{1, 2, 3},
+		Yaw:      33, Pitch: -7, HeadYaw: 33,
+	})
+	pitch, yaw, _ = s.Rotation()
+	if !approx(yaw, 33) || !approx(pitch, -7) {
+		t.Fatalf("fallback rotation → yaw %.2f pitch %.2f, want 33/-7", yaw, pitch)
+	}
+}
