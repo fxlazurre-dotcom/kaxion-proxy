@@ -137,30 +137,32 @@ func (m *Manager) handle(ctx context.Context, l *minecraft.Listener, conn *minec
 		entities:  modules.NewEntityTracker(),
 	}
 	m.notify()
-	m.publishWorld(env, true)
+	m.publishWorld(env)
 	m.relay(ctx, l, conn, serverConn, env)
 	if m.clients.Load() == 0 {
 		m.world.Clear()
 	}
 }
 
-// publishWorld copies the current local player state and tracked players into
-// the overlay world store. It is called from both relay loops after every
-// forwarded packet, throttled to overlayPublishInterval (force bypasses the
-// throttle for the first update of a session).
-func (m *Manager) publishWorld(env *clientEnv, force bool) {
+// worldPacket reports whether a packet can change the overlay world snapshot
+// (local movement / rotation or tracked entities). Publishing only for these
+// packets keeps every sample timestamp exact without wasting CPU on chunk and
+// inventory traffic.
+func worldPacket(pk packet.Packet) bool {
+	switch pk.(type) {
+	case *packet.PlayerAuthInput, *packet.MovePlayer, *packet.AddPlayer,
+		*packet.AddActor, *packet.MoveActorAbsolute, *packet.MoveActorDelta, *packet.RemoveActor:
+		return true
+	}
+	return false
+}
+
+// publishWorld copies the current local player state and tracked entities into
+// the overlay world store.
+func (m *Manager) publishWorld(env *clientEnv) {
 	if m.world == nil {
 		return
 	}
-	now := time.Now()
-	m.pubMu.Lock()
-	if !force && now.Sub(m.lastPub) < overlayPublishInterval {
-		m.pubMu.Unlock()
-		return
-	}
-	m.lastPub = now
-	m.pubMu.Unlock()
-
 	w := overlay.World{Players: env.entities.Entities()}
 	if pos, ok := env.local.Position(); ok {
 		pitch, yaw, _ := env.local.Rotation()
@@ -168,6 +170,10 @@ func (m *Manager) publishWorld(env *clientEnv, force bool) {
 		w.Pos = pos
 		w.Yaw = yaw
 		w.Pitch = pitch
+		w.OnGround = env.local.OnGround()
+		w.Sneaking = env.local.Sneaking()
+		w.Swimming = env.local.Swimming()
+		w.LocalSeq = env.local.Seq()
 	}
 	m.world.Set(w)
 }
@@ -291,6 +297,11 @@ func (m *Manager) relay(ctx context.Context, l *minecraft.Listener, conn, server
 			if m.control(env, pk) {
 				continue
 			}
+			// The local player state tracks what the Minecraft client itself
+			// reports (raw packet, before modules). Module rewrites such as
+			// AimAssist's silent rotation or Disabler's position tweaks must
+			// never become the camera/position used by the overlay.
+			env.local.ObserveServerbound(pk)
 			outs := m.cfg.Modules.Process(env, modules.Serverbound, pk)
 			if m.debug() {
 				logRewrites(m, name, "C→S", pk, outs)
@@ -306,10 +317,9 @@ func (m *Manager) relay(ctx context.Context, l *minecraft.Listener, conn, server
 					}
 					return
 				}
-				// Local player state reflects what actually went upstream
-				// (after the module pipeline rewrote the packet).
-				env.local.ObserveServerbound(out)
-				m.publishWorld(env, false)
+			}
+			if worldPacket(pk) {
+				m.publishWorld(env)
 			}
 		}
 	}()
@@ -353,7 +363,9 @@ func (m *Manager) relay(ctx context.Context, l *minecraft.Listener, conn, server
 				// What the client actually received drives the local motion /
 				// rotation state used by later modules.
 				env.local.ObserveClientbound(out, env.runtimeID)
-				m.publishWorld(env, false)
+			}
+			if worldPacket(pk) {
+				m.publishWorld(env)
 			}
 		}
 	}()

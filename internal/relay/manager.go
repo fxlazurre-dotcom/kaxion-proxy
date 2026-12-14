@@ -17,8 +17,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"time"
-
 	"github.com/df-mc/go-nethernet/endpoint"
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
@@ -114,15 +112,10 @@ type Manager struct {
 	toClient atomic.Uint64
 
 	// world is the snapshot rendered by the external overlay (published from
-	// the active session; throttled to pubInterval).
-	world   *overlay.Store
-	pubMu   sync.Mutex
-	lastPub time.Time
+	// the active session after every movement/entity packet; no throttling so
+	// every sample keeps its exact arrival timestamp).
+	world *overlay.Store
 }
-
-// overlayPublishInterval throttles overlay world updates: the overlay renders
-// at ~60 fps, so publishing more often than this only wastes CPU.
-const overlayPublishInterval = 12 * time.Millisecond
 
 // World returns the overlay world store updated by active relay sessions.
 func (m *Manager) World() *overlay.Store { return m.world }

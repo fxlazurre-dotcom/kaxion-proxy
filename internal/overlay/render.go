@@ -172,9 +172,13 @@ func DrawESP(r *Renderer, w World, vals modules.Values) {
 		if !isPlayer && !allObjects {
 			continue
 		}
+		// Player packets carry the eye position: their box spans from eye-1.62
+		// (feet) to eye+0.18 (top of the 1.8 block model). Other entities use
+		// their raw position as the bottom of a 1.0 block box.
 		feetY := e.Pos.Y()
 		topY := feetY + 1.0
 		if isPlayer {
+			feetY -= standingEyeHeight
 			topY = feetY + 1.8
 		}
 		// Project all 8 corners of the 0.6 × height × 0.6 box and take the
@@ -521,7 +525,8 @@ func DrawCoordinates(r *Renderer, w World, vals modules.Values) {
 	offX := vals.Int("offset_x", 12)
 	offY := vals.Int("offset_y", 12)
 
-	posLine := fmt.Sprintf("XYZ %.1f  %.1f  %.1f", w.Pos.X(), w.Pos.Y(), w.Pos.Z())
+	// Packet positions are at eye level; show the feet position like the game.
+	posLine := fmt.Sprintf("XYZ %.1f  %.1f  %.1f", w.Pos.X(), w.Pos.Y()-standingEyeHeight, w.Pos.Z())
 	rotLine := fmt.Sprintf("Yaw %.1f  Pitch %.1f", w.Yaw, w.Pitch)
 	showRot := vals.Bool("show_rotation", true)
 	tw, th := r.Measure(posLine, size, true)

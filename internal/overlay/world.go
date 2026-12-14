@@ -19,10 +19,21 @@ import (
 // World is the snapshot of one relay session rendered by the overlay.
 type World struct {
 	HasLocal bool
+	// Pos is the local player's eye position (PlayerAuthInput.Position).
 	Pos      mgl32.Vec3
 	Yaw      float32
 	Pitch    float32
-	// Players holds all tracked entities (players and non-player actors).
+	OnGround bool
+	Sneaking bool
+	Swimming bool
+	// EyeOffset is the smoothed sneaking/swimming camera offset computed by
+	// the Store (0 standing, -0.35 sneaking, -1.22 swimming).
+	EyeOffset float32
+	// LocalSeq identifies the local movement sample (PlayerState.Seq): the
+	// Store only feeds a new local tick into its smoothing when this changes.
+	LocalSeq uint64
+	// Players holds all tracked entities (players at eye level, other actors
+	// at their raw packet position).
 	Players []modules.TrackedEntity
 }
 
@@ -44,17 +55,22 @@ type angleChannel struct {
 }
 
 type localTrack struct {
-	pos   vecChannel
-	yaw   angleChannel
-	pitch angleChannel
+	lastSeq  uint64
+	pos      vecChannel
+	yaw      angleChannel
+	pitch    angleChannel
+	onGround bool
+	// Sneaking/swimming camera eye offset: smoothly moves from
+	// eyeStartOffset to eyeTarget over 100 ms after a flag change.
+	eyeTarget      float32
+	eyeStartOffset float32
+	eyeStart       time.Time
 }
 
 type entityTrack struct {
-	ent   modules.TrackedEntity
-	pos   vecChannel
-	vel   mgl32.Vec3
-	velT  time.Time
-	hasVe bool
+	ent     modules.TrackedEntity
+	pos     vecChannel
+	lastSeq uint64
 }
 
 // Store is the thread-safe hand-off between the relay goroutines (writers) and
@@ -86,17 +102,37 @@ func (s *Store) SetAt(w World, now time.Time) {
 		s.hasLoc = false
 		s.local = localTrack{}
 	} else {
+		targetEye := float32(0)
+		if w.Swimming {
+			targetEye = -1.22
+		} else if w.Sneaking {
+			targetEye = -0.35
+		}
 		if !s.hasLoc {
 			s.hasLoc = true
 			s.local = localTrack{
-				pos:   initVec(w.Pos, now),
-				yaw:   initAngle(w.Yaw, now),
-				pitch: initAngle(w.Pitch, now),
+				lastSeq:        w.LocalSeq,
+				pos:            initVec(w.Pos, now),
+				yaw:            initAngle(w.Yaw, now),
+				pitch:          initAngle(w.Pitch, now),
+				onGround:       w.OnGround,
+				eyeTarget:      targetEye,
+				eyeStartOffset: targetEye,
+				eyeStart:       now,
 			}
-		} else {
+		} else if w.LocalSeq == 0 || w.LocalSeq != s.local.lastSeq {
+			// A new local tick sample (LocalSeq == 0 is the test shorthand
+			// for "every SetAt is a tick").
+			s.local.lastSeq = w.LocalSeq
 			updateVec(&s.local.pos, w.Pos, now)
 			updateAngle(&s.local.yaw, w.Yaw, now)
 			updateAngle(&s.local.pitch, w.Pitch, now)
+			s.local.onGround = w.OnGround
+			if targetEye != s.local.eyeTarget {
+				s.local.eyeStartOffset = s.local.eyeOffsetAt(now)
+				s.local.eyeTarget = targetEye
+				s.local.eyeStart = now
+			}
 		}
 	}
 
@@ -104,10 +140,13 @@ func (s *Store) SetAt(w World, now time.Time) {
 	for _, p := range w.Players {
 		tr := s.players[p.RuntimeID]
 		if tr == nil {
-			tr = &entityTrack{pos: initVec(p.Pos, now)}
+			tr = &entityTrack{pos: initVec(p.Pos, now), lastSeq: p.UpdateSeq}
 			next[p.RuntimeID] = tr
 		} else {
-			updateVec(&tr.pos, p.Pos, now)
+			if p.UpdateSeq == 0 || p.UpdateSeq != tr.lastSeq {
+				tr.lastSeq = p.UpdateSeq
+				updateVec(&tr.pos, p.Pos, now)
+			}
 			next[p.RuntimeID] = tr
 		}
 		tr.ent = p
@@ -135,15 +174,22 @@ func (s *Store) GetAt(now time.Time) World {
 	var w World
 	if s.hasLoc {
 		w.HasLocal = true
-		w.Pos = sampleVec(&s.local.pos, now)
+		// The camera eye is PlayerAuthInput.Position itself (Bedrock player
+		// packet positions are already at eye level) plus the crouch/swim
+		// offset; the vertical prediction uses jump gravity when airborne.
+		w.Pos = sampleVecPhysics(&s.local.pos, now, !s.local.onGround, s.local.onGround)
 		w.Yaw = sampleAngle(&s.local.yaw, now)
 		w.Pitch = sampleAngle(&s.local.pitch, now)
+		w.OnGround = s.local.onGround
+		w.EyeOffset = s.local.eyeOffsetAt(now)
+		w.Sneaking = s.local.eyeTarget == -0.35
+		w.Swimming = s.local.eyeTarget == -1.22
 	}
 	if len(s.players) > 0 {
 		w.Players = make([]modules.TrackedEntity, 0, len(s.players))
 		for _, tr := range s.players {
 			e := tr.ent
-			e.Pos = sampleVec(&tr.pos, now)
+			e.Pos = sampleVecPhysics(&tr.pos, now, true, false)
 			if tr.pos.inited {
 				dt := tr.pos.curT.Sub(tr.pos.prevT)
 				if dt > 0 {
@@ -159,6 +205,22 @@ func (s *Store) GetAt(now time.Time) World {
 		}
 	}
 	return w
+}
+
+// eyeOffsetAt returns the current interpolated crouch/swim camera offset.
+func (l *localTrack) eyeOffsetAt(now time.Time) float32 {
+	if l.eyeStart.IsZero() {
+		return l.eyeTarget
+	}
+	const eyeMoveDuration = 100 * time.Millisecond
+	t := float32(now.Sub(l.eyeStart)) / float32(eyeMoveDuration)
+	if t < 0 {
+		t = 0
+	}
+	if t > 1 {
+		t = 1
+	}
+	return l.eyeStartOffset + (l.eyeTarget-l.eyeStartOffset)*t
 }
 
 func initVec(v mgl32.Vec3, now time.Time) vecChannel {
@@ -183,11 +245,10 @@ func updateVec(c *vecChannel, v mgl32.Vec3, now time.Time) {
 		c.cur, c.curT = v, now
 		return
 	}
-	dt := c.curT.Sub(c.prevT)
-	if dt > 0 && now.Sub(c.curT) > dt*3/5 {
-		c.prev, c.prevT = c.cur, c.curT
-		c.curT = now
-	}
+	// New tick sample with the same value: the movement stopped, zero the
+	// velocity so the render holds still instead of drifting ahead.
+	c.prev, c.prevT = c.cur, c.curT
+	c.curT = now
 }
 
 func updateAngle(c *angleChannel, v float32, now time.Time) {
@@ -200,11 +261,9 @@ func updateAngle(c *angleChannel, v float32, now time.Time) {
 		c.cur, c.curT = v, now
 		return
 	}
-	dt := c.curT.Sub(c.prevT)
-	if dt > 0 && now.Sub(c.curT) > dt*3/5 {
-		c.prev, c.prevT = c.cur, c.curT
-		c.curT = now
-	}
+	// New tick sample with the same angle: rotation stopped.
+	c.prev, c.prevT = c.cur, c.curT
+	c.curT = now
 }
 
 func vecDiff(a, b mgl32.Vec3) float32 {
@@ -244,7 +303,11 @@ func extrapolationFraction(cPrevT, cCurT, now time.Time) (float32, bool) {
 	return f, true
 }
 
-func sampleVec(c *vecChannel, now time.Time) mgl32.Vec3 {
+// sampleVecPhysics extrapolates c to now. With gravity enabled, a vertical
+// delta is advanced with Bedrock's airborne physics (v' = (v - 0.08) * 0.98)
+// for the predicted next tick instead of linearly, so jumping/falling boxes do
+// not overshoot.
+func sampleVecPhysics(c *vecChannel, now time.Time, gravity, grounded bool) mgl32.Vec3 {
 	if !c.inited {
 		return c.cur
 	}
@@ -252,7 +315,24 @@ func sampleVec(c *vecChannel, now time.Time) mgl32.Vec3 {
 	if !ok || f <= 0 {
 		return c.cur
 	}
-	return c.cur.Add(c.cur.Sub(c.prev).Mul(f))
+	delta := c.cur.Sub(c.prev)
+	if grounded {
+		// Standing on the ground: never predict downward/upward drift, only
+		// horizontal sliding.
+		out := c.cur
+		out[0] += delta.X() * f
+		out[2] += delta.Z() * f
+		return out
+	}
+	if gravity && math.Abs(float64(delta.Y())) > 0.02 {
+		nextDY := (delta.Y() - 0.08) * 0.98
+		out := c.cur
+		out[0] += delta.X() * f
+		out[1] += nextDY * f
+		out[2] += delta.Z() * f
+		return out
+	}
+	return c.cur.Add(delta.Mul(f))
 }
 
 func sampleAngle(c *angleChannel, now time.Time) float32 {
@@ -276,14 +356,18 @@ type Camera struct {
 }
 
 const (
-	eyeHeight   = 1.62
-	defaultVFOV = 60.0 // Bedrock default vertical FOV
-	cameraFar   = 128.0
-	cameraNear  = 0.05
+	// standingEyeHeight is the distance from a player's feet to their eye
+	// (Bedrock packet positions are eye-level; boxes are built from feet).
+	standingEyeHeight = 1.62
+	defaultVFOV       = 60.0 // Bedrock default vertical FOV
+	cameraFar         = 128.0
+	cameraNear        = 0.05
 )
 
 // NewCamera builds the camera for a world snapshot, an overlay size and the
 // vertical field of view from the ESP module (Bedrock's FOV slider value).
+// World.Pos is already the eye position, so only the crouch/swim offset is
+// added here.
 func NewCamera(w World, width, height int, vfov float64) Camera {
 	if vfov < 5 {
 		vfov = defaultVFOV
@@ -292,7 +376,7 @@ func NewCamera(w World, width, height int, vfov float64) Camera {
 		vfov = 130
 	}
 	return Camera{
-		Eye:   w.Pos.Add(mgl32.Vec3{0, eyeHeight, 0}),
+		Eye:   w.Pos.Add(mgl32.Vec3{0, w.EyeOffset, 0}),
 		Yaw:   w.Yaw,
 		Pitch: w.Pitch,
 		W:     width,

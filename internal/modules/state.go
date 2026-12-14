@@ -24,14 +24,18 @@ type PlayerState struct {
 	motion   mgl32.Vec3
 	delta    mgl32.Vec3
 	tick     uint64
+	seq      uint64
 	onGround bool
+	sneaking bool
+	swimming bool
 }
 
 // NewPlayerState returns an empty state.
 func NewPlayerState() *PlayerState { return &PlayerState{} }
 
-// ObserveServerbound updates the state from a packet forwarded to the upstream
-// server (PlayerAuthInput or a serverbound MovePlayer teleport).
+// ObserveServerbound updates the state from a raw packet sent by the Minecraft
+// client (PlayerAuthInput or a serverbound MovePlayer teleport), before any
+// module rewrites it.
 func (s *PlayerState) ObserveServerbound(pk packet.Packet) {
 	switch p := pk.(type) {
 	case *packet.PlayerAuthInput:
@@ -41,13 +45,23 @@ func (s *PlayerState) ObserveServerbound(pk packet.Packet) {
 		s.pitch, s.yaw, s.headYaw = p.Pitch, p.Yaw, p.HeadYaw
 		s.delta = p.Delta
 		s.tick = p.Tick
-		s.onGround = p.InputData.Load(packet.InputFlagVerticalCollision)
+		s.seq++
+		s.onGround = p.InputData.Load(packet.InputFlagVerticalCollision) &&
+			p.Delta.Y() <= 0.001 && !p.InputData.Load(packet.InputFlagStartJumping)
+		s.sneaking = p.InputData.Load(packet.InputFlagSneaking)
+		if p.InputData.Load(packet.InputFlagStopSwimming) {
+			s.swimming = false
+		}
+		if p.InputData.Load(packet.InputFlagStartSwimming) {
+			s.swimming = true
+		}
 		s.mu.Unlock()
 	case *packet.MovePlayer:
 		s.mu.Lock()
 		s.pos = p.Position
 		s.hasPos = true
 		s.pitch, s.yaw, s.headYaw = p.Pitch, p.Yaw, p.HeadYaw
+		s.seq++
 		s.mu.Unlock()
 	}
 }
@@ -118,6 +132,30 @@ func (s *PlayerState) OnGround() bool {
 	return s.onGround
 }
 
+// Sneaking reports whether the last PlayerAuthInput had the sneaking flag set.
+func (s *PlayerState) Sneaking() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sneaking
+}
+
+// Swimming reports whether the player is currently swimming (tracks the
+// START_SWIMMING / STOP_SWIMMING input flags like the game does).
+func (s *PlayerState) Swimming() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.swimming
+}
+
+// Seq returns a counter that increments on every local movement/rotation
+// sample (PlayerAuthInput / serverbound MovePlayer). The overlay uses it to
+// tell a real local tick sample from snapshots published for entity packets.
+func (s *PlayerState) Seq() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seq
+}
+
 // EntityStaleAfter is how long a tracked entity may go without an update before
 // it is ignored as a target.
 const EntityStaleAfter = 15 * time.Second
@@ -132,7 +170,10 @@ type TrackedEntity struct {
 	Velocity mgl32.Vec3
 	Pitch    float32
 	Yaw      float32
-	lastSeen time.Time
+	// UpdateSeq increments whenever the position is updated by a packet, so
+	// the overlay can feed only real samples into its smoothing.
+	UpdateSeq uint64
+	lastSeen  time.Time
 }
 
 // EntityTracker follows the entities around the local player using the
@@ -156,6 +197,7 @@ func (t *EntityTracker) moveEntity(id uint64, pos mgl32.Vec3, now time.Time) {
 	}
 	e.Velocity = pos.Sub(e.Pos)
 	e.Pos = pos
+	e.UpdateSeq++
 	e.lastSeen = now
 }
 
@@ -168,13 +210,19 @@ func (t *EntityTracker) ObserveClientbound(pk packet.Packet, localRuntimeID uint
 			return
 		}
 		t.mu.Lock()
+		// AddPlayer carries the spawn position at the player's feet, while
+		// all later player movement packets (MovePlayer / MoveActor*) carry the
+		// eye position. Store players uniformly at eye level so ESP can place
+		// their 1.8-block box from eye-1.62 to eye+0.18.
+		pos := p.Position.Add(mgl32.Vec3{0, 1.62, 0})
 		t.entities[p.EntityRuntimeID] = &TrackedEntity{
 			RuntimeID: p.EntityRuntimeID,
 			Username:  p.Username,
 			IsPlayer:  true,
-			Pos:       p.Position,
+			Pos:       pos,
 			Pitch:     p.Pitch,
 			Yaw:       p.Yaw,
+			UpdateSeq: 1,
 			lastSeen:  time.Now(),
 		}
 		t.mu.Unlock()
@@ -190,6 +238,7 @@ func (t *EntityTracker) ObserveClientbound(pk packet.Packet, localRuntimeID uint
 			Velocity:  p.Velocity,
 			Pitch:     p.Pitch,
 			Yaw:       p.Yaw,
+			UpdateSeq: 1,
 			lastSeen:  now,
 		}
 		t.mu.Unlock()
@@ -203,6 +252,7 @@ func (t *EntityTracker) ObserveClientbound(pk packet.Packet, localRuntimeID uint
 			e.Pos = p.Position
 			e.Pitch = p.Pitch
 			e.Yaw = p.Yaw
+			e.UpdateSeq++
 			e.lastSeen = time.Now()
 		}
 		t.mu.Unlock()

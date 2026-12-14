@@ -149,7 +149,7 @@ func approxDeg(a, b float32) bool {
 func TestAimAssistDirect(t *testing.T) {
 	m, env := setupAimCamera(t)
 	// The target stands 5 blocks straight ahead (+Z) of the player at (0, 64, 0).
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 64, 5}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 62.38, 5}}, 100)
 
 	// Player looks 30° to the side and stands still on the ground.
 	in := aimInput(20, mgl32.Vec3{0, 64, 0}, 30, 0, mgl32.Vec3{})
@@ -249,7 +249,7 @@ func TestAimAssistDirect(t *testing.T) {
 
 	// The pitch is clamped to ±89.9°: target straight above.
 	env.Entities().Clear()
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Above", EntityRuntimeID: 556, Position: mgl32.Vec3{0, 75, 0}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Above", EntityRuntimeID: 556, Position: mgl32.Vec3{0, 73.38, 0}}, 100)
 	env.ClearPackets()
 	m.Process(env, modules.Serverbound, aimInput(31, mgl32.Vec3{0, 64, 0}, 0, 0, mgl32.Vec3{}))
 	move, _ = aimPackets(t, env)
@@ -260,7 +260,7 @@ func TestAimAssistDirect(t *testing.T) {
 
 func TestAimAssistGuards(t *testing.T) {
 	m, env := setupAimCamera(t)
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 64, 5}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 62.38, 5}}, 100)
 
 	// HANDLE_TELEPORT: the client confirms a teleport → no aim for this tick.
 	m.Process(env, modules.Serverbound, aimInput(20, mgl32.Vec3{0, 64, 0}, 30, 0, mgl32.Vec3{}, packet.InputFlagHandledTeleport))
@@ -317,7 +317,7 @@ func TestAimAssistGuards(t *testing.T) {
 	}
 	// Step-up detection: on the ground but Y rose since the previous tick
 	// (yesterday's position was lower) → treated as airborne (drag 0.91).
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 65, 5}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 63.38, 5}}, 100)
 	env.ClearPackets()
 	m.Process(env, modules.Serverbound, aimInput(60, mgl32.Vec3{0, 64, 0}, 0, 0, mgl32.Vec3{0.1, 0, 0}))
 	step := aimInput(61, mgl32.Vec3{0.1, 65, 0}, 0, 0, mgl32.Vec3{0.1, 0, 0})
@@ -341,7 +341,7 @@ func TestAimAssistRangeAndSelection(t *testing.T) {
 	}
 	clearAll := func() { env.Entities().Clear(); env.ClearPackets() }
 
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Far", EntityRuntimeID: 558, Position: mgl32.Vec3{0, 64, 9}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Far", EntityRuntimeID: 558, Position: mgl32.Vec3{0, 62.38, 9}}, 100)
 	// Range 6 (an old default) is too short for a target 9 blocks away.
 	if _, err := m.SetValue("AimAssist", "range", 6.0); err != nil {
 		t.Fatal(err)
@@ -362,7 +362,7 @@ func TestAimAssistRangeAndSelection(t *testing.T) {
 
 	// Targets behind the player are valid too (there is no FOV cone).
 	clearAll()
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Behind", EntityRuntimeID: 557, Position: mgl32.Vec3{0, 64, -5}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Behind", EntityRuntimeID: 557, Position: mgl32.Vec3{0, 62.38, -5}}, 100)
 	m.Process(env, modules.Serverbound, look(0, 0))
 	move, _ = aimPackets(t, env)
 	if !approx(float32(math.Abs(float64(move.Yaw))), 180) {
@@ -375,8 +375,8 @@ func TestAimAssistRangeAndSelection(t *testing.T) {
 
 	// Angular error decides first, not distance: a player 3.5° off at 8 blocks
 	// beats one 45° off at 4.2 blocks.
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Ahead", EntityRuntimeID: 600, Position: mgl32.Vec3{0, 64, 8}}, 100)
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Side", EntityRuntimeID: 601, Position: mgl32.Vec3{3, 64, 3}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Ahead", EntityRuntimeID: 600, Position: mgl32.Vec3{0, 62.38, 8}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Side", EntityRuntimeID: 601, Position: mgl32.Vec3{3, 62.38, 3}}, 100)
 	m.Process(env, modules.Serverbound, look(0, 6))
 	move, _ = aimPackets(t, env)
 	if !approxDeg(move.Yaw, 0) {
@@ -391,8 +391,8 @@ func TestAimAssistRangeAndSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	clearAll()
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "A", EntityRuntimeID: 610, Position: mgl32.Vec3{0, 64, 8}}, 100)   // yaw 0
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "B", EntityRuntimeID: 611, Position: mgl32.Vec3{0.7, 64, 8}}, 100) // yaw ≈ -5°
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "A", EntityRuntimeID: 610, Position: mgl32.Vec3{0, 62.38, 8}}, 100)   // yaw 0
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "B", EntityRuntimeID: 611, Position: mgl32.Vec3{0.7, 62.38, 8}}, 100) // yaw ≈ -5°
 	// Look at yaw 2 → A error 2°, B error 7° → A is chosen and cached.
 	m.Process(env, modules.Serverbound, look(2, 4))
 	move, _ = aimPackets(t, env)
@@ -421,8 +421,8 @@ func TestAimAssistRangeAndSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	clearAll()
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "A", EntityRuntimeID: 620, Position: mgl32.Vec3{0, 64, 8}}, 100) // yaw 0
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "B", EntityRuntimeID: 621, Position: mgl32.Vec3{3, 64, 3}}, 100) // yaw -45
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "A", EntityRuntimeID: 620, Position: mgl32.Vec3{0, 62.38, 8}}, 100) // yaw 0
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "B", EntityRuntimeID: 621, Position: mgl32.Vec3{3, 62.38, 3}}, 100) // yaw -45
 	m.Process(env, modules.Serverbound, look(0, 4))
 	move, _ = aimPackets(t, env)
 	if !approxDeg(move.Yaw, 0) {
@@ -454,7 +454,7 @@ func TestAimAssistSmoothMotion(t *testing.T) {
 	if _, err := m.SetValue("AimAssist", "smooth_speed", 15.0); err != nil {
 		t.Fatal(err)
 	}
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 64, 5}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 62.38, 5}}, 100)
 
 	// Looking 60° away from the target (aim yaw 0, pitch 4.004): one tick turns
 	// at most 15° along the angular error vector.
@@ -521,7 +521,7 @@ func TestAimAssistSilentMode(t *testing.T) {
 	if info.Values["mode"] != "Silent" || info.Values["smooth_motion"] != true || info.Values["smooth_speed"] != 15.0 {
 		t.Fatalf("unexpected AimAssist defaults: %v", info.Values)
 	}
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 64, 5}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Alex", EntityRuntimeID: 555, Position: mgl32.Vec3{0, 62.38, 5}}, 100)
 
 	// Player at (0,64,0) looks 30° away and walks forward (+Z, delta 0.1).
 	in := aimInput(20, mgl32.Vec3{0, 64, 0}, 30, 0, mgl32.Vec3{0, 0, 0.1})
@@ -634,7 +634,7 @@ func TestAimAssistSilentTargetRules(t *testing.T) {
 	}
 
 	// Out of range: untouched. Range 12 reaches a target 9 blocks away.
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Far", EntityRuntimeID: 558, Position: mgl32.Vec3{0, 64, 14}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Far", EntityRuntimeID: 558, Position: mgl32.Vec3{0, 62.38, 14}}, 100)
 	if _, changed := aimYaw(look(2, 4)); changed {
 		t.Error("target beyond the default range 12 must not be aimed at")
 	}
@@ -648,8 +648,8 @@ func TestAimAssistSilentTargetRules(t *testing.T) {
 	// Angular error decides first: "Ahead" (yaw 0, 3.5° off) beats "Side"
 	// (yaw ≈ -45°, 4.2 blocks away).
 	env.Entities().Clear()
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Ahead", EntityRuntimeID: 600, Position: mgl32.Vec3{0, 64, 8}}, 100)
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Side", EntityRuntimeID: 601, Position: mgl32.Vec3{3, 64, 3}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Ahead", EntityRuntimeID: 600, Position: mgl32.Vec3{0, 62.38, 8}}, 100)
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "Side", EntityRuntimeID: 601, Position: mgl32.Vec3{3, 62.38, 3}}, 100)
 	if yaw, _ := aimYaw(look(0, 6)); !approxDeg(yaw, 0) {
 		t.Errorf("angular error should win: yaw %.2f, want 0 (Ahead)", yaw)
 	}
@@ -659,8 +659,8 @@ func TestAimAssistSilentTargetRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.Entities().Clear()
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "A", EntityRuntimeID: 620, Position: mgl32.Vec3{0, 64, 8}}, 100) // yaw 0
-	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "B", EntityRuntimeID: 621, Position: mgl32.Vec3{3, 64, 3}}, 100) // yaw ≈ -45
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "A", EntityRuntimeID: 620, Position: mgl32.Vec3{0, 62.38, 8}}, 100) // yaw 0
+	env.Entities().ObserveClientbound(&packet.AddPlayer{Username: "B", EntityRuntimeID: 621, Position: mgl32.Vec3{3, 62.38, 3}}, 100) // yaw ≈ -45
 	if yaw, _ := aimYaw(look(0, 4)); !approxDeg(yaw, 0) {
 		t.Fatalf("target_single: A expected, yaw %.2f", yaw)
 	}

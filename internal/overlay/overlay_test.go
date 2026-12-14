@@ -113,11 +113,13 @@ func TestStoreInterpolation(t *testing.T) {
 		t.Errorf("wrap crossing yaw = %v, want -170", wy)
 	}
 
-	// Entities are interpolated independently of the local player.
+	// Entities are interpolated independently of the local player. Seq 2 at
+	// +60 ms marks an entity that did not receive a new packet (only the local
+	// player moved), so its velocity must be kept.
 	now := t0.Add(time.Second)
-	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{0, 64, 5}}}}, now)
-	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{1, 64, 5}}}}, now.Add(50*time.Millisecond))
-	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0.25}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{1, 64, 5}}}}, now.Add(60*time.Millisecond))
+	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{0, 64, 5}, UpdateSeq: 1}}}, now)
+	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{1, 64, 5}, UpdateSeq: 2}}}, now.Add(50*time.Millisecond))
+	s.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0.25}, Players: []modules.TrackedEntity{{RuntimeID: 7, Username: "A", Pos: mgl32.Vec3{1, 64, 5}, UpdateSeq: 2}}}, now.Add(60*time.Millisecond))
 	w = s.GetAt(now.Add(75 * time.Millisecond)) // 25 ms after the entity's 50 ms tick
 	if len(w.Players) != 1 {
 		t.Fatalf("players = %v", w.Players)
@@ -128,6 +130,39 @@ func TestStoreInterpolation(t *testing.T) {
 	if w.Players[0].Velocity.X() < 0.9 || w.Players[0].Velocity.X() > 1.1 {
 		t.Errorf("entity velocity = %v, want ≈1 block/tick", w.Players[0].Velocity)
 	}
+	// A snapshot published for an entity packet must not be treated as a new
+	// local tick: with the same LocalSeq the local velocity stays intact.
+	seqStore := NewStore()
+	base := time.Unix(3000, 0)
+	seqStore.SetAt(World{HasLocal: true, LocalSeq: 1, Pos: mgl32.Vec3{0, 64, 0}, Yaw: 0}, base)
+	seqStore.SetAt(World{HasLocal: true, LocalSeq: 2, Pos: mgl32.Vec3{0, 64, 0.5}, Yaw: 10}, base.Add(50*time.Millisecond))
+	// Entity-only snapshot 35 ms later with the same local seq 2 (would have
+	// wrongly zeroed the velocity with the old time heuristic).
+	seqStore.SetAt(World{HasLocal: true, LocalSeq: 2, Pos: mgl32.Vec3{0, 64, 0.5}, Yaw: 10}, base.Add(85*time.Millisecond))
+	if lw := seqStore.GetAt(base.Add(100 * time.Millisecond)); math.Abs(float64(lw.Pos.Z()-1.0)) > 1e-3 || math.Abs(float64(lw.Yaw-20)) > 1e-3 {
+		t.Errorf("entity-only snapshot disturbed local smoothing: z=%v yaw=%v", lw.Pos.Z(), lw.Yaw)
+	}
+	// The next local tick (seq 3) with the same value means "stopped" and
+	// zeroes the extrapolation.
+	seqStore.SetAt(World{HasLocal: true, LocalSeq: 3, Pos: mgl32.Vec3{0, 64, 0.5}, Yaw: 10}, base.Add(100*time.Millisecond))
+	if lw := seqStore.GetAt(base.Add(120 * time.Millisecond)); math.Abs(float64(lw.Pos.Z()-0.5)) > 1e-3 || math.Abs(float64(lw.Yaw-10)) > 1e-3 {
+		t.Errorf("stopped local tick should hold: z=%v yaw=%v", lw.Pos.Z(), lw.Yaw)
+	}
+
+	// Sneaking / swimming camera eye offset is smoothed towards its target.
+	eyeStore := NewStore()
+	eyeStore.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}}, base)
+	eyeStore.SetAt(World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}, Sneaking: true}, base.Add(50*time.Millisecond))
+	if ew := eyeStore.GetAt(base.Add(50 * time.Millisecond)); ew.EyeOffset != 0 {
+		t.Errorf("eye offset should start moving from 0, got %v", ew.EyeOffset)
+	}
+	if ew := eyeStore.GetAt(base.Add(100 * time.Millisecond)); math.Abs(float64(ew.EyeOffset-(-0.175))) > 1e-3 {
+		t.Errorf("halfway eye offset = %v, want -0.175", ew.EyeOffset)
+	}
+	if ew := eyeStore.GetAt(base.Add(200 * time.Millisecond)); math.Abs(float64(ew.EyeOffset-(-0.35))) > 1e-3 {
+		t.Errorf("final sneak eye offset = %v, want -0.35", ew.EyeOffset)
+	}
+
 	s.Clear()
 	if w := s.Get(); w.HasLocal || len(w.Players) != 0 {
 		t.Fatal("Clear must empty the store")
@@ -137,38 +172,38 @@ func TestStoreInterpolation(t *testing.T) {
 func TestCameraProjectionAndFOV(t *testing.T) {
 	w := World{HasLocal: true, Pos: mgl32.Vec3{0, 64, 0}, Yaw: 0, Pitch: 0}
 	cam := NewCamera(w, 800, 600, 60)
-	sx, sy, depth, ok := cam.Project(mgl32.Vec3{0, 64 + eyeHeight, 10})
+	sx, sy, depth, ok := cam.Project(mgl32.Vec3{0, 64, 10})
 	if !ok || math.Abs(sx-400) > 0.01 || math.Abs(sy-300) > 0.01 || math.Abs(depth-10) > 0.01 {
 		t.Fatalf("center projection = (%.2f, %.2f, %.2f, %v)", sx, sy, depth, ok)
 	}
 	// Point up appears above center.
-	if _, upY, _, ok := cam.Project(mgl32.Vec3{0, 64 + eyeHeight + 1, 10}); !ok || upY >= 300 {
+	if _, upY, _, ok := cam.Project(mgl32.Vec3{0, 64 + 1, 10}); !ok || upY >= 300 {
 		t.Errorf("point above camera should project above center, got y=%.2f", upY)
 	}
 	// Yaw 0 faces +Z; right on screen is -X.
-	rx, _, _, ok := cam.Project(mgl32.Vec3{-1, 64 + eyeHeight, 10})
+	rx, _, _, ok := cam.Project(mgl32.Vec3{-1, 64, 10})
 	if !ok || rx <= 400 {
 		t.Errorf("point at -X should project right of center, got x=%.2f", rx)
 	}
 	// The ESP FOV drives the projection: a wider FOV pulls off-axis points
 	// towards the centre.
 	rx60 := rx
-	rx90, _, _, _ := NewCamera(w, 800, 600, 90).Project(mgl32.Vec3{-1, 64 + eyeHeight, 10})
+	rx90, _, _, _ := NewCamera(w, 800, 600, 90).Project(mgl32.Vec3{-1, 64, 10})
 	if !(rx90 < rx60 && rx90 > 400) {
 		t.Errorf("FOV 90 x=%.2f should be between centre 400 and FOV 60 x=%.2f", rx90, rx60)
 	}
 	// Behind / too far (projection far plane 128) is not projected.
-	if _, _, _, ok := cam.Project(mgl32.Vec3{0, 64 + eyeHeight, -5}); ok {
+	if _, _, _, ok := cam.Project(mgl32.Vec3{0, 64, -5}); ok {
 		t.Error("point behind camera must not project")
 	}
-	if _, _, _, ok := cam.Project(mgl32.Vec3{0, 64 + eyeHeight, 200}); ok {
+	if _, _, _, ok := cam.Project(mgl32.Vec3{0, 64, 200}); ok {
 		t.Error("point beyond the 128 block far plane must not project")
 	}
 
 	// Looking east (yaw -90): forward is +X.
 	w.Yaw = -90
 	cam = NewCamera(w, 800, 600, 60)
-	sx, sy, _, ok = cam.Project(mgl32.Vec3{10, 64 + eyeHeight, 0})
+	sx, sy, _, ok = cam.Project(mgl32.Vec3{10, 64, 0})
 	if !ok || math.Abs(sx-400) > 0.01 || math.Abs(sy-300) > 0.01 {
 		t.Errorf("east projection = (%.2f, %.2f, %v), want center", sx, sy, ok)
 	}
