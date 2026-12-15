@@ -29,21 +29,7 @@ Minecraft Bedrock ──NetherNet──▶ kaxiom relay ──NetherNet──▶
   удалить (`Drop`) пакет. Включение/выключение применяется на лету ко всем сессиям.
 - **TUI**: вкладки Chat / Account / Proxy / Modules / Device / Logs, спиннер,
   prompt в рамке, статус-чипы, горячие клавиши, история логов.
-- **External overlay (только Windows)**: прозрачное click-through окно поверх
-  Minecraft (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST`,
-  перекрывает клиентскую область окна Minecraft, per-monitor DPI aware).
-  Включается командой `/test-clickgui on` (или `.test-clickgui on` в игре) и
-  сохраняется в `config.json` (`overlay`). Окно **показывается только пока
-  Minecraft — активное (foreground) окно**: при переключении в Telegram, браузер
-  и т.п. overlay прячется и возвращается при возврате в игру. Интерактивного
-  ClickGUI в overlay нет — GUI это `.openconfig` в игре (категории → модули →
-  экран модуля → значение). Поверх игры рисуются **ESP** и элементы **HUD**
-  (Watermark, ArrayList, Coordinates — каждый отдельный модуль). Движение между
-  сетевыми тиками (20 Гц) сглаживается: позиция/поворот камеры и позиции
-  сущностей экстраполируются на 60 fps по последним двум сэмплам, поэтому ESP не
-  дёргается и не отстаёт при повороте камеры. Текст рендерится через GDI, фигуры
-  — программно в premultiplied BGRA DIB, вывод — `UpdateLayeredWindow`.
-
+  
 ## Сборка и запуск
 
 Нужен Go 1.25+ (проверено на 1.27).
@@ -55,7 +41,7 @@ go build -o kaxiom.exe .
 
 ## Команды в TUI
 
-Всё управление — через prompt внизу (как в Claude Code). `Tab` / `Shift+Tab`
+Всё управление — через команды. `Tab` / `Shift+Tab`
 переключают вкладки, `Enter` на пустом prompt — основное действие вкладки.
 
 | Команда | Что делает |
