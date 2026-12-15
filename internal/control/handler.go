@@ -56,12 +56,6 @@ type Handler struct {
 	// Modules is the shared module manager the commands and forms operate on.
 	Modules *modules.Manager
 
-	// OverlayEnabled and SetOverlay are optional hooks wired by the UI so the
-	// in-game ".test-clickgui on|off" command controls the external overlay.
-	// When nil the command replies that the overlay hook is not available.
-	OverlayEnabled func() bool
-	SetOverlay     func(bool) bool
-
 	mu sync.Mutex
 	// formCur is the form currently active per player, formBusy counts
 	// consecutive "busy" auto-cancels and formDeadline holds the end of each
@@ -102,8 +96,6 @@ func (h *Handler) Handle(env modules.Env, pk packet.Packet) bool {
 	switch p := pk.(type) {
 	case *packet.Text:
 		return h.tryCommand(env, p)
-	case *packet.CommandRequest:
-		return h.tryCommandRequest(env, p)
 	case *packet.ModalFormResponse:
 		return h.tryFormResponse(env, p)
 	}

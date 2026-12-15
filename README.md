@@ -55,7 +55,6 @@ go build -o kaxiom.exe .
 | `/mtu <n>` | кэп MTU для RakNet-upstream (по умолчанию `1400`, `0` — без кэпа) |
 | `/attempts <n>` | сколько раз пробовать upstream-dial с новым DNS-резолвом (по умолчанию `3`, 1..10) |
 | `/use <module>` | переключить модуль, напр. `/use PacketLogger` |
-| `/test-clickgui [on\|off]` | включить/выключить внешний Windows-overlay (ESP + HUD; алиасы `/clickgui`, `/overlay`); без аргумента — переключить. Состояние сохраняется в `config.json` (`overlay`). Окно видно только когда Minecraft в фокусе |
 | `/say <text>` | отправить сообщение в чат через relay |
 | `/clear`, `/help`, `/quit` | очистить транскрипт, справка, выход |
 
@@ -174,10 +173,6 @@ Lifeboat (`play.lbsg.net:19132`) работает по RakNet, поэтому re
 | Animator | Misc | `animation` (10 вариантов), `interval`, `server_bound`, `client_bound` | раз в `interval` мс шлёт `ActorEvent` с выбранной анимацией (тотем, Shake Wet, еда, плавание, дым смерти, Guardian Attack, прыжок, смерть, сердечки, трава) на сервер и/или клиенту |
 | WeatherChanger | Visual | `weather` (Clear/Rain/Thunderstorm) | дропает серверные weather-`LevelEvent` (3001–3004), на каждый `PlayerAuthInput` (троттлинг 10 мс) шлёт клиенту STOP_RAINING/STOP_THUNDERSTORM (+ START_RAINING/START_THUNDERSTORM для Rain/Thunderstorm) |
 | Speed | Motion | `mode` (Simple/Motion), `speed` (0.05..1.0), `jump`, `fake_sprint`, `reset_motion` | на каждый `PlayerAuthInput` считает направление `yaw + atan2(-mx, my)` и шлёт клиенту `SetActorMotion` (tick=0, runtime ID локального игрока) для локальной сущности; Simple — вертикаль `jump` на земле / `delta.Y` в воздухе, Motion — `delta.Y-0.05` в воздухе и сброс горизонтали после 3 тиков без ввода; Fake Sprint добавляет `START_SPRINTING`/`STOP_SPRINTING` во флаги ввода. Ввод берётся из `AnalogueMoveVector` (тач/геймпад), а если он нулевой (клавиатура на Windows/Linux) — из флагов `Up/Down/Left/Right` (+ диагонали), как в WASD |
-| ESP | Visual | `mode` (None/Brackets/RoundBox/Glow), `tracers`, `tracer_position` (Top/Center/Bottom), `fov` (60, вертикальный FOV = как в настройках игры), `stroke_width` (2), `rainbow`, `color` (#3D9ADC), `all_objects`, `hide_in_ui`, `move_prediction`, `name_tags` (true), `name_tag_size` (13) | overlay-only, порт ESP 1:1 из референса: проецирует все 8 углов 3D-бокса (0.6×1.8 для игроков, 0.6×1.0 для сущностей при All Objects) перспективной матрицей с вертикальным FOV из `fov` (поставь значение как ползунок FOV в Minecraft); `Brackets` — полупрозрачная заливка + тёмный контур + мягкий акцентный контур + яркие угловые скобки, `RoundBox` — залитый скруглённый бокс, `Glow` — свечение + заливка, `None` — без боксов; `tracers` — линия от Top/Center/Bottom экрана к центру бокса; `move_prediction` — линия и круг предсказанной следующей позиции (delta ±0.35); `name_tags` — ник игрока над боксом на тёмной скруглённой плашке; `rainbow` — HSV-цикл 2 с; `all_objects` — все отслеживаемые сущности, а не только игроки; `hide_in_ui` оставлен для совместимости настроек (overlay и так скрыт, когда игра не в фокусе). Работает при включённом overlay (`/test-clickgui on`) |
-| Watermark | HUD | `color_mode` (Gradient/Custom), `rainbow_speed` (1), `custom_color` (#D97757), `font_style` (Bold/Regular/Italic/Bold Italic), `font_size` (14), `pos_x` (20), `pos_y` (20) | overlay-only, элемент HUD как отдельный модуль (настройки Watermark из референса): рисует `kaxiom v0.1.0` в позиции Pos X/Pos Y; `Gradient` — анимированный радужный градиент по символам (скорость `rainbow_speed`), `Custom` — сплошной `custom_color` |
-| ArrayList | HUD | `sort_mode` (Length/Alphabetical/Category), `position` (Top Right/Top Left/Bottom Right/Bottom Left/Custom), `custom_x`/`custom_y` (20), `animations` (true), `animation_speed` (300 мс), `font_style`, `font_size` (14), `spacing` (2), `color_mode` (Rainbow/Custom/Hue), `rainbow_speed` (1), `hue` (0.5), `custom_color` (#6200EE), `show_background` (true), `background_color` (#B2000000), `show_border` (true), `border_top`/`border_bottom`/`border_left`/`border_right` (false/false/true/false) | overlay-only, отдельный модуль (настройки ArrayList из референса): список включённых модулей (кроме себя), сортировка по длине/алфавиту/категории, привязка к углу или координатам, выезд строк за `animation_speed`, фон/цвет фона (#AARRGGBB), рамка и отдельные стороны, цвет акцента — радуга/свой hex/фиксированный hue |
-| Coordinates | HUD | `show_rotation` (true), `color` (Accent/White/Green/Aqua/Yellow), `font_size` (14), `offset_x`/`offset_y` (12) | overlay-only, отдельный модуль: XYZ (и Yaw/Pitch при Show Rotation) в левом нижнем углу с тёмной плашкой и акцентной полосой |
 | DeviceSpoofer | Misc | `device_model` (пресеты/Custom), `custom_model`, `device_os`, `device_id_mode` (Keep/Stable random/Random each login/Custom), `custom_device_id`, `random_id_mode`, `stable_seed`, `language`, `gui_scale` | подменяет `login.ClientData` перед каждым upstream-dial (хук `relay.Config.AdjustClientData`): модель, DeviceID (стабильный 32-hex из sha256(`stable_seed`+модель), случайный на каждый вход или свой), ClientRandomID, язык, GUI scale, ОС. Настраивается на вкладке **Device** в TUI. При Xbox-входе gophertunnel принудительно ставит `DeviceOS=Android` в login-цепочке, поэтому ОС на сервере всё равно будет Android, а модель/ID/язык подменяются |
 
 Включение из TUI: `Tab` → Modules → `Enter`, либо `/use TimeChanger` / `/use speed`
@@ -218,18 +213,17 @@ Lifeboat (`play.lbsg.net:19132`) работает по RakNet, поэтому re
 | `.settime 13000` | выставить `SetTime.time=13000` и включить SetTime |
 | `.settime on|off`, `.settime` | включить/выключить / показать состояние |
 | `.set <module> <setting> <value>` | изменить настройку: `.set speed mode Motion`, `.set speed jump 0.2`, `.set chatsuffix suffix \| hi` |
-| `.<module> [on|off]` | переключить любой модуль: `.autorespawn`, `.speed on`, `.packetlogger off`, `.esp on`, `.watermark on`, `.arraylist on`, `.coordinates on`, `.devicespoofer on` |
-| `.test-clickgui on\|off` | включить/выключить внешний Windows-overlay (алиасы `.clickgui`, `.overlay`; в игре работает и `/test-clickgui on`); без аргумента — переключить; то же, что `/test-clickgui` в TUI |
-| `.openconfig` | открыть GUI конфига: **категории** (Combat, Motion, Visual, HUD, Misc, Chat, Debug) → список модулей категории → экран модуля → значение; каждый тап применяется сразу (см. ниже) |
+| `.<module> [on|off]` | переключить любой модуль: `.autorespawn`, `.speed on`, `.packetlogger off`, `.aimassist on`, `.devicespoofer on` |
+| `.openconfig` | открыть GUI конфига: **категории** (Combat, Motion, Visual, Misc, Chat, Debug) → список модулей категории → экран модуля → значение; каждый тап применяется сразу (см. ниже) |
 
 ### `.openconfig` — GUI: категории → список модулей → экран модуля → ползунок
 
-Это единственный GUI клиента (интерактивного ClickGUI в overlay нет). Конфиг
+Это встроенный GUI клиента. Конфиг
 разделён на уровни (FormID `0x6B617869` «kaxi», ответы на чужие формы сервера с
 другими ID идут дальше как обычно):
 
 1. **Категории** — `ModalFormRequest` типа `form` (как сайдбар ClickGUI):
-   `Combat`, `Motion`, `Visual`, `HUD`, `Misc`, `Chat`, `Debug` (с числом
+   `Combat`, `Motion`, `Visual`, `Misc`, `Chat`, `Debug` (с числом
    модулей и включённых) и `Close`. Тап открывает список модулей категории.
 2. **Список модулей категории** — `form`: кнопка на каждый модуль категории
    (`§lSpeed§r §aON`), `← Back to categories` и `Close`.
@@ -287,16 +281,6 @@ internal/relay/                  MITM relay (сеть и сессия)
   ping.go                        NormalizeRemote, TransportOf, Ping, алиасы, LocalIPs
   packcache.go                   кэш ресурс-паков на диске
 
-internal/overlay/                внешний прозрачный overlay поверх Minecraft (Windows)
-  world.go                       World, Store со сглаживанием между тиками, Camera.Project (FOV из настроек)
-  renderer.go                    программный рендер в premultiplied BGRA (фигуры, round-rect, круг, HSV, альфа)
-  render.go                      Frame: ESP (референса), Watermark, ArrayList (анимации), Coordinates
-  service.go                     Service (SetEnabled/Close), платформенный интерфейс
-  overlay_windows.go             Win32 layered-окно (click-through, topmost), детект foreground-окна Minecraft, UpdateLayeredWindow
-  text_windows.go                GDI-текст (Segoe UI, coverage→alpha) в scratch DIB
-  winapi_windows.go              Win32/GDI procs, константы и структуры
-  overlay_other.go               заглушка для не-Windows сборок
-
 internal/control/                in-game управление из чата Minecraft
   handler.go                     Handler, тайминги, состояние форм на игрока
   commands.go                    "."-команды (.help, .speed, .settime, .set, …)
@@ -317,8 +301,7 @@ internal/modules/                ядро модулей, без реализа�
     combat/                      velocity.go, aimassist.go
     motion/                      speed.go, airjump.go, clicktp.go
     misc/                        autorespawn.go, disabler.go, fastbreak.go, animator.go, devicespoofer.go
-    visual/                      settime.go, antibadeffects.go, fakexp.go, weather.go, esp.go
-    hud/                         register.go, watermark.go, arraylist.go, coordinates.go (отдельные HUD-модули)
+    visual/                      settime.go, antibadeffects.go, fakexp.go, weather.go
     debug/                       packetlogger.go
 
 internal/ui/                     Bubble Tea TUI
@@ -327,11 +310,9 @@ internal/ui/                     Bubble Tea TUI
 ```
 
 Зависимости направлены «внутрь»: `relay` и `control` знают только `modules`
-(плюс `relay` читает `overlay.World` для снимка сессии и вызывает хук
-`Config.AdjustClientData`); `control.Handler.Handle` подключается к relay хуком
+(и вызывает хук `Config.AdjustClientData`); `control.Handler.Handle` подключается к relay хуком
 `Config.Control` при сборке в `ui.New`; реализации модулей (`modules/impl/*`)
-зависят только от ядра `modules`. `overlay` зависит от `modules` и не трогает
-пакеты; `ui` связывает `overlay.Service`, `relay.Config.AdjustClientData` и
+зависят только от ядра `modules`; `ui` связывает `relay.Config.AdjustClientData` и
 `control`.
 
 ## Проверки
@@ -361,20 +342,8 @@ $env:KAXIOM_LIVE_PING="1"; go test ./internal/relay -run 'TestLive' -v
   `minecraft.DirResourcePackCache`) и при следующих заходах берутся с диска —
   первый вход быстрее не становится, повторные заметно быстрее. Чистые функции
   проверки `data_info` и `chunk_bounds` лежат в `internal/packs` с тестами.
-- Модулей 21 (см. таблицу выше); не реализованы KillAura, Scaffold, Fly, NoFall,
+- Модулей 17 (см. таблицу выше); не реализованы KillAura, Scaffold, Fly, NoFall,
   AutoTool, ChestStealer и т.п.
-- **Overlay только под Windows** (Win32 layered window + GDI); на других ОС
-  `overlay.Service` — пустышка, команда `/test-clickgui` переключает только
-  флаг. Overlay рисует только то, что видно из пакетов relay: других игроков и
-  сущностей (AddPlayer/AddActor/MoveActorAbsolute/Delta), локальную
-  позицию/ротацию; рельеф и блоки не рендерятся (`Raycast` у AimAssist и `ESP`
-  работает без проверки видимости стенами). Окно overlay показывается только
-  когда Minecraft — foreground-окно. Для работы ESP/HUD включи соответствующие
-  модули (`.esp on`, `.watermark on`, `.arraylist on`, `.coordinates on`) и
-  overlay (`/test-clickgui on`). FOV у ESP — вертикальный FOV как ползунок FOV
-  в настройках Minecraft (по умолчанию 60). `hide_in_ui` у ESP пока не
-  определяет открытый инвентарь/чат (relay этого не видит) и фактически
-  дублирует скрытие при потере фокуса.
 - **DeviceSpoofer** подменяет `ClientData` (модель, DeviceID, ClientRandomID,
   язык, GUI scale), но при входе через Xbox-токен gophertunnel принудительно
   выставляет `DeviceOS=Android` в login-цепочке — сервер увидит Android.

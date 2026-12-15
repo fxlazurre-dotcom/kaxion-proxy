@@ -28,10 +28,6 @@ type Config struct {
 	Modules map[string]bool `json:"modules,omitempty"`
 	// ModuleValues stores each module's settings: module name -> setting key -> value.
 	ModuleValues map[string]map[string]any `json:"module_values,omitempty"`
-	// Overlay enables the external transparent Windows overlay (ESP and the HUD
-	// elements), shown only while Minecraft is the focused window. Toggled by
-	// "/test-clickgui on|off". The in-game config GUI is ".openconfig".
-	Overlay bool `json:"overlay,omitempty"`
 }
 
 // DefaultRakNetMTU is the safe default MTU cap for the RakNet upstream leg.

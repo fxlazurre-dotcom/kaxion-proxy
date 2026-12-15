@@ -26,7 +26,6 @@ import (
 	"kaxiom/internal/control"
 	"kaxiom/internal/modules"
 	"kaxiom/internal/modules/impl/misc"
-	"kaxiom/internal/overlay"
 	"kaxiom/internal/relay"
 )
 
@@ -80,7 +79,6 @@ type Model struct {
 	auth *auth.Manager
 	mods *modules.Manager
 	prx  *relay.Manager
-	ovl  *overlay.Service
 
 	input    textinput.Model
 	editMode string // "", "listen", "remote", "device:<setting key>"
@@ -132,8 +130,6 @@ func New(cfg *config.Config, am *auth.Manager, mm *modules.Manager) *Model {
 	// The control handler serves the in-game "." commands and config forms; its
 	// Handle method is plugged into the relay as the serverbound hook.
 	ctrl := control.NewHandler(mm)
-	ctrl.OverlayEnabled = func() bool { return m.ovl != nil && m.ovl.Enabled() }
-	ctrl.SetOverlay = func(on bool) bool { return m.setOverlay(on, false) }
 	m.prx = relay.NewManager(relay.Config{
 		Modules:     mm,
 		TokenSource: am.TokenSource,
@@ -150,15 +146,6 @@ func New(cfg *config.Config, am *auth.Manager, mm *modules.Manager) *Model {
 	})
 	m.prx.SetRakNetMTU(cfg.RakNetMTU)
 	m.prx.SetDialAttempts(cfg.DialAttempts)
-	// External Windows overlay (ESP and HUD elements), shown only while the
-	// Minecraft window is focused. It is created disabled; "/test-clickgui on"
-	// or the saved config enables it.
-	m.ovl = overlay.NewService(mm, m.prx.World(), func(level, format string, args ...any) {
-		m.emit(event{kind: "log", level: level, text: fmt.Sprintf(format, args...)})
-	})
-	if cfg.Overlay {
-		m.ovl.SetEnabled(true)
-	}
 	// Every module change (from the TUI, from "/"-commands or from in-game "."
 	// commands and the config form) is persisted through this single callback.
 	mm.SetOnChange(func() {
@@ -219,9 +206,6 @@ func (m *Model) emit(ev event) {
 
 // Shutdown stops the relay and persists settings. Call it after the program exits.
 func (m *Model) Shutdown() {
-	if m.ovl != nil {
-		m.ovl.Close()
-	}
 	m.prx.Stop()
 	if m.cfg != nil {
 		m.cfg.Modules = m.mods.Snapshot()

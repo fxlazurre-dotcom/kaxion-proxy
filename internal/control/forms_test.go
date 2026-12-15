@@ -287,7 +287,7 @@ func TestOpenConfigMenuListsModules(t *testing.T) {
 	cats := parseMenu(t, lastForm(t, env))
 
 	// Root form lists categories (like the ClickGUI) plus a Close button.
-	wantCats := []string{"Combat", "Motion", "Visual", "HUD", "Misc", "Debug", "Chat"}
+	wantCats := []string{"Combat", "Motion", "Visual", "Misc", "Debug", "Chat"}
 	for _, cat := range wantCats {
 		idx := buttonIndex(t, cats, cat)
 		if !strings.Contains(cats.Buttons[idx].Text, "ON") {

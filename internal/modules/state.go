@@ -171,8 +171,7 @@ func (s *PlayerState) Swimming() bool {
 }
 
 // Seq returns a counter that increments on every local movement/rotation
-// sample (PlayerAuthInput / serverbound MovePlayer). The overlay uses it to
-// tell a real local tick sample from snapshots published for entity packets.
+// sample (PlayerAuthInput / serverbound MovePlayer).
 func (s *PlayerState) Seq() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -193,8 +192,7 @@ type TrackedEntity struct {
 	Velocity mgl32.Vec3
 	Pitch    float32
 	Yaw      float32
-	// UpdateSeq increments whenever the position is updated by a packet, so
-	// the overlay can feed only real samples into its smoothing.
+	// UpdateSeq increments whenever the position is updated by a packet.
 	UpdateSeq uint64
 	lastSeen  time.Time
 }
@@ -338,7 +336,7 @@ func (t *EntityTracker) Players() []TrackedEntity {
 }
 
 // Entities returns a snapshot of every currently known, non-stale entity
-// (players and non-player actors), used by the overlay ESP All Objects mode.
+// (players and non-player actors).
 func (t *EntityTracker) Entities() []TrackedEntity {
 	t.mu.Lock()
 	defer t.mu.Unlock()

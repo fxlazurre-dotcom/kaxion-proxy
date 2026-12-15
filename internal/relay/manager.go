@@ -24,7 +24,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"kaxiom/internal/modules"
-	"kaxiom/internal/overlay"
 )
 
 // State is a snapshot of the relay for the UI.
@@ -110,15 +109,7 @@ type Manager struct {
 	clients  atomic.Int64
 	toServer atomic.Uint64
 	toClient atomic.Uint64
-
-	// world is the snapshot rendered by the external overlay (published from
-	// the active session after every movement/entity packet; no throttling so
-	// every sample keeps its exact arrival timestamp).
-	world *overlay.Store
 }
-
-// World returns the overlay world store updated by active relay sessions.
-func (m *Manager) World() *overlay.Store { return m.world }
 
 // NewManager creates a relay manager. Call Start to begin listening.
 func NewManager(cfg Config) *Manager {
@@ -136,7 +127,6 @@ func NewManager(cfg Config) *Manager {
 	}
 	return &Manager{
 		cfg:             cfg,
-		world:           overlay.NewStore(),
 		activeConns:     map[*minecraft.Conn]*minecraft.Conn{},
 		rakNetMTUv:      defaultRakNetMTU,
 		dialAttemptsVal: defaultDialAttempts,

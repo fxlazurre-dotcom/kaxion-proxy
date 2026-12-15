@@ -31,28 +31,6 @@ func (h *Handler) tryCommand(env modules.Env, t *packet.Text) bool {
 	return true
 }
 
-// tryCommandRequest intercepts Minecraft slash commands ("/test-clickgui on")
-// sent as CommandRequest. The Bedrock client does not parse the command line
-// itself and sends unknown slash commands to the server, so without this hook
-// "/test-clickgui on" typed in the game chat would never reach kaxiom. Only
-// overlay commands are consumed; every other command is forwarded untouched.
-func (h *Handler) tryCommandRequest(env modules.Env, p *packet.CommandRequest) bool {
-	line := strings.TrimSpace(p.CommandLine)
-	line = strings.TrimSpace(strings.TrimPrefix(line, "/"))
-	fields := strings.Fields(line)
-	if len(fields) == 0 {
-		return false
-	}
-	cmd := strings.ToLower(fields[0])
-	switch cmd {
-	case "test-clickgui", "clickgui", "overlay":
-		h.debugf(env, "[%s] command /%s %s", env.PlayerName(), cmd, strings.Join(fields[1:], " "))
-		h.runCommand(env, "test-clickgui", fields[1:])
-		return true
-	}
-	return false
-}
-
 func (h *Handler) runCommand(env modules.Env, cmd string, args []string) {
 	mm := h.Modules
 	switch cmd {
@@ -65,7 +43,6 @@ func (h *Handler) runCommand(env modules.Env, cmd string, args []string) {
 		replyChat(env, "§f.settime [ticks] §7— set & enable SetTime, e.g. §f.settime 13000")
 		replyChat(env, "§f.speed [value|on|off] §7— toggle Speed or set its speed (0.05–1.0)")
 		replyChat(env, "§f.openconfig §7— open the interactive config: pick a module, tap to change")
-		replyChat(env, "§f.test-clickgui [on|off] §7— enable / disable the Windows overlay (ESP, HUD); shown only while Minecraft is focused")
 
 	case "modules", "mods", "list":
 		list := mm.List()
@@ -84,36 +61,6 @@ func (h *Handler) runCommand(env modules.Env, cmd string, args []string) {
 
 	case "openconfig", "config", "gui", "menu":
 		h.openFormMenu(env)
-
-	case "test-clickgui", "clickgui", "overlay":
-		if h.SetOverlay == nil {
-			replyChat(env, "§cOverlay is not available in this build.")
-			return
-		}
-		cur := false
-		if h.OverlayEnabled != nil {
-			cur = h.OverlayEnabled()
-		}
-		on := !cur
-		if len(args) > 0 {
-			switch strings.ToLower(args[0]) {
-			case "on", "true", "1":
-				on = true
-			case "off", "false", "0":
-				on = false
-			case "toggle":
-				on = !cur
-			default:
-				replyChat(env, "§cUsage: .test-clickgui [on|off]")
-				return
-			}
-		}
-		on = h.SetOverlay(on)
-		if on {
-			replyChat(env, "§aOverlay §7enabled — ESP / HUD draw while Minecraft is focused; use §f.openconfig §7for the GUI")
-		} else {
-			replyChat(env, "§cOverlay §7disabled")
-		}
 
 	case "set":
 		// .set <module> <setting> <value...>
